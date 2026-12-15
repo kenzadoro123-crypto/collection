@@ -1,11 +1,8 @@
-import { Timestamp } from 'firebase/firestore';
-
 export type EntryType = 'production' | 'sale' | 'wastage';
 export type PaymentMethod = 'Cash' | 'GCash' | 'Maya' | 'Credit' | 'N/A';
 export type WastageReason = 'None' | 'Cracked' | 'Spoiled' | 'Personal' | 'Other';
 
 export interface BusinessState {
-  ownerId: string;
   unitPrice: number;
   lowStockThreshold: number;
   currentStock: number;
@@ -13,24 +10,32 @@ export interface BusinessState {
   totalSold: number;
   totalWastage: number;
   totalRevenue: number;
-  updatedAt: Timestamp | null;
+  updatedAt: number;
 }
 
 export interface DailySummary {
   id: string;
-  ownerId: string;
   dateKey: string; // YYYY-MM-DD
   producedQty: number;
   soldQty: number;
   wastageQty: number;
   revenue: number;
   salesCount: number;
-  updatedAt: Timestamp | null;
+  updatedAt: number;
+}
+
+export interface MonthlySummary {
+  monthKey: string; // YYYY-MM
+  producedQty: number;
+  soldQty: number;
+  wastageQty: number;
+  revenue: number;
+  salesCount: number;
+  activeDays: number;
 }
 
 export interface LedgerEntry {
   id: string;
-  ownerId: string;
   type: EntryType;
   dateKey: string; // YYYY-MM-DD
   quantity: number;
@@ -39,7 +44,12 @@ export interface LedgerEntry {
   paymentMethod: PaymentMethod;
   reason: WastageReason;
   note: string;
-  createdAt: Timestamp | null;
+  createdAt: number;
+}
+
+export interface LedgerSnapshot {
+  businessState: BusinessState;
+  entries: LedgerEntry[];
 }
 
 export const DEFAULT_UNIT_PRICE = 15;

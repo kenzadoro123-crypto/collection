@@ -1,32 +1,28 @@
 import React, { useMemo, useState } from 'react';
-import { Search, Trash2 } from 'lucide-react';
+import { Search, Trash2, X } from 'lucide-react';
 import { EntryType, LedgerEntry } from '../types';
 import { formatDateLabel, formatNumber, formatPHP } from '../utils/formatters';
 
 interface LedgerTableProps {
   entries: LedgerEntry[];
-  loading: boolean;
   fixedFilter?: EntryType | 'all';
-  onDeleteEntry: (entry: LedgerEntry) => Promise<void>;
-  hasMore?: boolean;
-  onLoadMore?: () => void;
-  loadingMore?: boolean;
+  selectedMonth: string;
+  selectedDate: string;
+  onChangeDateFilter?: (dateKey: string) => void;
+  onDeleteEntry: (entryId: string) => void;
 }
 
 export const LedgerTable: React.FC<LedgerTableProps> = ({
   entries,
-  loading,
   fixedFilter,
+  selectedMonth,
+  selectedDate,
+  onChangeDateFilter,
   onDeleteEntry,
-  hasMore = false,
-  onLoadMore,
-  loadingMore = false,
 }) => {
   const [filter, setFilter] = useState<EntryType | 'all'>(fixedFilter ?? 'all');
   const [search, setSearch] = useState('');
   const [confirmId, setConfirmId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [deleteError, setDeleteError] = useState<string>('');
 
   const activeFilter = fixedFilter ?? filter;
 
@@ -34,6 +30,10 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
     const q = search.trim().toLowerCase();
     return entries.filter((entry) => {
       if (activeFilter !== 'all' && entry.type !== activeFilter) return false;
+      if (selectedDate && entry.dateKey !== selectedDate) return false;
+      if (!selectedDate && selectedMonth !== 'all' && !entry.dateKey.startsWith(selectedMonth)) {
+        return false;
+      }
       if (!q) return true;
       return (
         entry.note.toLowerCase().includes(q) ||
@@ -42,20 +42,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
         entry.dateKey.includes(q)
       );
     });
-  }, [entries, activeFilter, search]);
-
-  async function handleConfirmDelete(entry: LedgerEntry) {
-    setDeleteError('');
-    setDeletingId(entry.id);
-    try {
-      await onDeleteEntry(entry);
-      setConfirmId(null);
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Unable to delete entry.');
-    } finally {
-      setDeletingId(null);
-    }
-  }
+  }, [entries, activeFilter, selectedMonth, selectedDate, search]);
 
   return (
     <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -66,10 +53,11 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
               ? 'Sales Transactions'
               : fixedFilter === 'production'
               ? 'Production Batch History'
-              : 'Recent Ledger Activity'}
+              : 'Transactions & Activity'}
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             {formatNumber(filtered.length)} record{filtered.length === 1 ? '' : 's'} shown
+            {selectedDate ? ` · Date: ${selectedDate}` : ''}
           </p>
         </div>
 
@@ -99,6 +87,28 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
             </div>
           )}
 
+          {onChangeDateFilter && (
+            <div className="flex items-center gap-1">
+              <input
+                type="date"
+                aria-label="Filter by specific date"
+                value={selectedDate}
+                onChange={(e) => onChangeDateFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600 focus:bg-white"
+              />
+              {selectedDate && (
+                <button
+                  type="button"
+                  onClick={() => onChangeDateFilter('')}
+                  aria-label="Clear date filter"
+                  className="p-1.5 text-slate-500 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -107,42 +117,19 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search notes or method..."
               aria-label="Search ledger entries"
-              className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg w-48 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600 focus:bg-white"
+              className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg w-44 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600 focus:bg-white"
             />
           </div>
         </div>
       </div>
 
-      {deleteError && (
-        <div className="px-5 py-2.5 bg-red-50 border-b border-red-200 text-xs text-red-700 flex items-center justify-between gap-2">
-          <span>{deleteError}</span>
-          <button
-            type="button"
-            onClick={() => setDeleteError('')}
-            className="font-medium underline cursor-pointer"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {loading ? (
-        <div className="divide-y divide-slate-100">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="px-5 py-3 flex items-center justify-between gap-4">
-              <div className="h-4 w-36 bg-slate-100 rounded animate-pulse" />
-              <div className="h-4 w-24 bg-slate-100 rounded animate-pulse" />
-              <div className="h-4 w-20 bg-slate-100 rounded animate-pulse" />
-            </div>
-          ))}
-        </div>
-      ) : filtered.length === 0 ? (
+      {filtered.length === 0 ? (
         <div className="py-12 px-6 text-center">
-          <p className="text-sm font-medium text-slate-800">No ledger entries found</p>
+          <p className="text-sm font-medium text-slate-800">No entries match this filter</p>
           <p className="text-xs text-slate-500 mt-1">
             {entries.length === 0
-              ? 'Log a boiled production batch first, then record your ₱15 egg sales.'
-              : 'Try clearing your search or switching the filter tab.'}
+              ? 'Use the form to record your first ₱15 egg sale or boiled batch.'
+              : 'Try clearing the date/month filter or switching tabs.'}
           </p>
         </div>
       ) : (
@@ -161,7 +148,6 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
             <tbody className="divide-y divide-slate-100 text-xs">
               {filtered.map((entry) => {
                 const isConfirming = confirmId === entry.id;
-                const isDeleting = deletingId === entry.id;
                 const typeLabel =
                   entry.type === 'sale'
                     ? 'Sale'
@@ -214,15 +200,16 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                         <div className="inline-flex items-center gap-2">
                           <button
                             type="button"
-                            disabled={isDeleting}
-                            onClick={() => handleConfirmDelete(entry)}
-                            className="text-red-700 font-semibold hover:underline cursor-pointer disabled:opacity-50"
+                            onClick={() => {
+                              onDeleteEntry(entry.id);
+                              setConfirmId(null);
+                            }}
+                            className="text-red-700 font-semibold hover:underline cursor-pointer"
                           >
-                            {isDeleting ? 'Deleting...' : 'Confirm'}
+                            Confirm
                           </button>
                           <button
                             type="button"
-                            disabled={isDeleting}
                             onClick={() => setConfirmId(null)}
                             className="text-slate-500 hover:text-slate-800 cursor-pointer"
                           >
@@ -245,19 +232,6 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
               })}
             </tbody>
           </table>
-        </div>
-      )}
-
-      {hasMore && onLoadMore && (
-        <div className="p-3 border-t border-slate-100 text-center bg-slate-50/50">
-          <button
-            type="button"
-            disabled={loadingMore}
-            onClick={onLoadMore}
-            className="px-4 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            {loadingMore ? 'Loading older entries...' : 'Load Older Entries'}
-          </button>
         </div>
       )}
     </section>

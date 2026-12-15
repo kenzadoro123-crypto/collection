@@ -29,11 +29,36 @@ export function getLocalDateKey(date: Date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
+export function getCurrentMonthKey(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
 export function shiftDateKey(dateKey: string, deltaDays: number): string {
   const [y, m, d] = dateKey.split('-').map(Number);
   const dt = new Date(y, m - 1, d);
   dt.setDate(dt.getDate() + deltaDays);
   return getLocalDateKey(dt);
+}
+
+export function getMonthDateKeys(monthKey: string): string[] {
+  const [y, m] = monthKey.split('-').map(Number);
+  if (!y || !m) return [];
+  const totalDays = new Date(y, m, 0).getDate();
+  const keys: string[] = [];
+  for (let day = 1; day <= totalDays; day++) {
+    keys.push(`${y}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+  }
+  return keys;
+}
+
+export function formatMonthLabel(monthKey: string): string {
+  if (monthKey === 'all') return 'All Months';
+  const [y, m] = monthKey.split('-').map(Number);
+  if (!y || !m) return monthKey;
+  const dt = new Date(y, m - 1, 1);
+  return dt.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
 }
 
 export function formatDateLabel(dateKey: string): string {

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Loader2, MinusCircle, PlusCircle, ShoppingBag } from 'lucide-react';
+import { Check, MinusCircle, PlusCircle, ShoppingBag } from 'lucide-react';
 import {
   EGGS_PER_TRAY,
   EntryType,
@@ -7,16 +7,17 @@ import {
   PaymentMethod,
   WastageReason,
 } from '../types';
-import { BusinessRuleError, recordLedgerEntry } from '../services/ledgerService';
+import { BusinessRuleError, RecordEntryInput } from '../services/ledgerService';
 import { formatNumber, formatPHP, formatTrayBreakdown, getLocalDateKey } from '../utils/formatters';
 
 interface QuickEntryPanelProps {
-  uid: string;
   unitPrice: number;
   currentStock: number;
+  totalProduced: number;
   initialMode?: EntryType;
   lockedMode?: boolean;
-  onSuccess?: (message: string) => void;
+  selectedDateFilter?: string;
+  onRecordEntry: (input: RecordEntryInput) => void;
 }
 
 const SALE_PRESETS = [
@@ -41,20 +42,20 @@ const PAYMENT_METHODS: Exclude<PaymentMethod, 'N/A'>[] = ['Cash', 'GCash', 'Maya
 const WASTAGE_REASONS: Exclude<WastageReason, 'None'>[] = ['Cracked', 'Spoiled', 'Personal', 'Other'];
 
 export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
-  uid,
   unitPrice,
   currentStock,
+  totalProduced,
   initialMode = 'sale',
   lockedMode = false,
-  onSuccess,
+  selectedDateFilter,
+  onRecordEntry,
 }) => {
   const [mode, setMode] = useState<EntryType>(initialMode);
   const [quantityStr, setQuantityStr] = useState<string>(initialMode === 'production' ? '30' : '2');
-  const [dateKey, setDateKey] = useState<string>(getLocalDateKey());
+  const [dateKey, setDateKey] = useState<string>(selectedDateFilter || getLocalDateKey());
   const [paymentMethod, setPaymentMethod] = useState<Exclude<PaymentMethod, 'N/A'>>('Cash');
   const [reason, setReason] = useState<Exclude<WastageReason, 'None'>>('Cracked');
   const [note, setNote] = useState<string>('');
-  const [submitting, setSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [successMsg, setSuccessMsg] = useState<string>('');
 
@@ -64,13 +65,19 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     setErrorMsg('');
   }, [initialMode]);
 
+  useEffect(() => {
+    if (selectedDateFilter) {
+      setDateKey(selectedDateFilter);
+    }
+  }, [selectedDateFilter]);
+
   const parsedQty = Math.max(0, Math.floor(Number(quantityStr) || 0));
   const saleTotal = Math.round(parsedQty * unitPrice * 100) / 100;
   const stockAfter =
     mode === 'production'
       ? currentStock + parsedQty
       : currentStock - parsedQty;
-  const insufficientStock = mode !== 'production' && parsedQty > currentStock;
+  const displayStock = Math.max(0, currentStock);
 
   function switchMode(nextMode: EntryType) {
     setMode(nextMode);
@@ -85,7 +92,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     }
   }
 
-  async function handleSubmit(e: React.FormEvent) {
+  function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg('');
     setSuccessMsg('');
@@ -95,9 +102,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       return;
     }
 
-    setSubmitting(true);
     try {
-      await recordLedgerEntry(uid, {
+      onRecordEntry({
         type: mode,
         dateKey,
         quantity: parsedQty,
@@ -109,14 +115,13 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
 
       const confirmation =
         mode === 'sale'
-          ? `Recorded sale of ${parsedQty} pc${parsedQty === 1 ? '' : 's'} (${formatPHP(saleTotal)})`
+          ? `Recorded sale of ${parsedQty} pc${parsedQty === 1 ? '' : 's'} (${formatPHP(saleTotal)}) on ${dateKey}`
           : mode === 'production'
-          ? `Added ${parsedQty} boiled egg${parsedQty === 1 ? '' : 's'} to stock`
-          : `Logged ${parsedQty} wastage egg${parsedQty === 1 ? '' : 's'} (${reason})`;
+          ? `Added ${parsedQty} boiled egg${parsedQty === 1 ? '' : 's'} on ${dateKey}`
+          : `Logged ${parsedQty} wastage egg${parsedQty === 1 ? '' : 's'} (${reason}) on ${dateKey}`;
 
       setSuccessMsg(confirmation);
       setNote('');
-      onSuccess?.(confirmation);
       setTimeout(() => setSuccessMsg(''), 3500);
     } catch (err) {
       if (err instanceof BusinessRuleError) {
@@ -124,8 +129,6 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       } else {
         setErrorMsg(err instanceof Error ? err.message : 'Unable to save entry.');
       }
-    } finally {
-      setSubmitting(false);
     }
   }
 
@@ -135,15 +138,24 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         <div>
           <h2 className="text-base font-semibold text-slate-900">
             {mode === 'sale'
-              ? `Record Egg Sale (${formatPHP(unitPrice)} / pc)`
+              ? `Input Egg Sale (${formatPHP(unitPrice)} / pc)`
               : mode === 'production'
               ? 'Log Boiled Production Batch'
               : 'Record Wastage / Adjustment'}
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Ready stock: <span className="font-mono font-medium text-slate-800">{formatNumber(currentStock)} pcs</span>
-            {' · '}
-            <span>{formatTrayBreakdown(currentStock)}</span>
+            {totalProduced > 0 ? (
+              <>
+                Ready stock:{' '}
+                <span className="font-mono font-medium text-slate-800">
+                  {formatNumber(displayStock)} pcs
+                </span>
+                {' · '}
+                <span>{formatTrayBreakdown(displayStock)}</span>
+              </>
+            ) : (
+              <span>Sales input ready · Optional production tracking available</span>
+            )}
           </p>
         </div>
       </div>
@@ -344,29 +356,14 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
               ? 'Inventory after batch'
               : 'Inventory after deduction'}
           </span>
-          <span
-            className={`font-mono font-semibold text-sm ${
-              insufficientStock
-                ? 'text-red-600'
-                : mode === 'sale'
-                ? 'text-slate-900'
-                : 'text-slate-800'
-            }`}
-          >
+          <span className="font-mono font-semibold text-sm text-slate-900">
             {mode === 'sale'
               ? formatPHP(saleTotal)
               : `${formatNumber(Math.max(0, stockAfter))} pcs`}
           </span>
         </div>
 
-        {insufficientStock && (
-          <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-            Only {formatNumber(currentStock)} boiled egg{currentStock === 1 ? '' : 's'} available in
-            ready stock. Log a production batch first or reduce quantity.
-          </p>
-        )}
-
-        {errorMsg && !insufficientStock && (
+        {errorMsg && (
           <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
             {errorMsg}
           </p>
@@ -381,21 +378,14 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
 
         <button
           type="submit"
-          disabled={submitting || parsedQty < 1 || insufficientStock}
+          disabled={parsedQty < 1}
           className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 disabled:text-slate-500 rounded-lg transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
         >
-          {submitting ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              Saving...
-            </>
-          ) : mode === 'sale' ? (
-            `Record Sale · ${formatPHP(saleTotal)}`
-          ) : mode === 'production' ? (
-            `Add ${formatNumber(parsedQty)} Boiled Eggs`
-          ) : (
-            `Deduct ${formatNumber(parsedQty)} Wastage`
-          )}
+          {mode === 'sale'
+            ? `Record Sale · ${formatPHP(saleTotal)}`
+            : mode === 'production'
+            ? `Add ${formatNumber(parsedQty)} Boiled Eggs`
+            : `Deduct ${formatNumber(parsedQty)} Wastage`}
         </button>
       </form>
     </section>

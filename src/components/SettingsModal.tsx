@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { DEFAULT_LOW_STOCK_THRESHOLD, DEFAULT_UNIT_PRICE } from '../types';
 import { BusinessRuleError } from '../services/ledgerService';
 
@@ -8,7 +8,7 @@ interface SettingsModalProps {
   unitPrice: number;
   lowStockThreshold: number;
   onClose: () => void;
-  onSave: (unitPrice: number, lowStockThreshold: number) => Promise<void>;
+  onSave: (unitPrice: number, lowStockThreshold: number) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -20,7 +20,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [priceStr, setPriceStr] = useState(String(unitPrice));
   const [thresholdStr, setThresholdStr] = useState(String(lowStockThreshold));
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -33,12 +32,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   if (!isOpen) return null;
 
-  async function handleSubmit(e: React.FormEvent) {
+  function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
-    setSaving(true);
     try {
-      await onSave(Number(priceStr), Number(thresholdStr));
+      onSave(Number(priceStr), Number(thresholdStr));
       onClose();
     } catch (err) {
       if (err instanceof BusinessRuleError) {
@@ -46,8 +44,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       } else {
         setError(err instanceof Error ? err.message : 'Unable to save settings.');
       }
-    } finally {
-      setSaving(false);
     }
   }
 
@@ -130,10 +126,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg disabled:opacity-50 cursor-pointer"
+              className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
             >
-              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Save Changes
             </button>
           </div>

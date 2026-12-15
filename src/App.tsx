@@ -1,48 +1,29 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  User,
-} from 'firebase/auth';
-import {
-  collection,
-  doc,
-  limit,
-  onSnapshot,
-  query,
-  where,
-} from 'firebase/firestore';
-import {
+  Calendar,
   Download,
-  LogOut,
   Settings,
   Sparkles,
+  X,
 } from 'lucide-react';
+import { LedgerSnapshot } from './types';
 import {
-  auth,
-  db,
-  googleProvider,
-  handleFirestoreError,
-  OperationType,
-} from './firebase';
-import {
-  BusinessState,
-  DailySummary,
-  DEFAULT_LOW_STOCK_THRESHOLD,
-  DEFAULT_UNIT_PRICE,
-  LedgerEntry,
-} from './types';
-import {
+  buildDailySummaries,
+  buildMonthlySummaries,
   deleteLedgerEntry,
+  loadLedgerSnapshot,
+  recordLedgerEntry,
+  RecordEntryInput,
   seedSampleLedger,
   updateBusinessSettings,
 } from './services/ledgerService';
 import {
   formatDateLabel,
+  formatMonthLabel,
   formatNumber,
   formatPHP,
   formatTrayBreakdown,
+  getCurrentMonthKey,
   getLocalDateKey,
 } from './utils/formatters';
 import { QuickEntryPanel } from './components/QuickEntryPanel';
@@ -51,162 +32,60 @@ import { LedgerTable } from './components/LedgerTable';
 import { DailySummaryTable } from './components/DailySummaryTable';
 import { SettingsModal } from './components/SettingsModal';
 
-type NavTab = 'overview' | 'production' | 'sales' | 'ledger';
+type NavTab = 'overview' | 'sales' | 'production' | 'ledger';
 
 export default function App() {
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState('');
-
+  const [snapshot, setSnapshot] = useState<LedgerSnapshot>(() => loadLedgerSnapshot());
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentMonthKey());
+  const [selectedDate, setSelectedDate] = useState<string>('');
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const [businessState, setBusinessState] = useState<BusinessState | null>(null);
-  const [summaries, setSummaries] = useState<DailySummary[]>([]);
-  const [entries, setEntries] = useState<LedgerEntry[]>([]);
-  const [dataLoading, setDataLoading] = useState(true);
-  const [seeding, setSeeding] = useState(false);
+  const { businessState, entries } = snapshot;
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-      setAuthReady(true);
-      if (!currentUser) {
-        setBusinessState(null);
-        setSummaries([]);
-        setEntries([]);
-        setDataLoading(false);
-      }
-    });
-    return unsubscribe;
-  }, []);
+  const dailySummaries = useMemo(() => buildDailySummaries(entries), [entries]);
+  const monthlySummaries = useMemo(
+    () => buildMonthlySummaries(dailySummaries),
+    [dailySummaries]
+  );
 
-  const uid = user?.uid ?? null;
-
-  useEffect(() => {
-    if (!authReady || !uid) return;
-
-    setDataLoading(true);
-    let stateLoaded = false;
-    let summariesLoaded = false;
-    let entriesLoaded = false;
-
-    const finishIfReady = () => {
-      if (stateLoaded && summariesLoaded && entriesLoaded) {
-        setDataLoading(false);
-      }
-    };
-
-    const statePath = `users/${uid}/business/state`;
-    const unsubState = onSnapshot(
-      doc(db, 'users', uid, 'business', 'state'),
-      (snap) => {
-        if (snap.exists()) {
-          setBusinessState(snap.data() as BusinessState);
-        } else {
-          setBusinessState(null);
-        }
-        stateLoaded = true;
-        finishIfReady();
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, statePath);
-      }
-    );
-
-    const summariesPath = `users/${uid}/dailySummaries`;
-    const summariesQuery = query(
-      collection(db, 'users', uid, 'dailySummaries'),
-      where('ownerId', '==', uid),
-      limit(90)
-    );
-    const unsubSummaries = onSnapshot(
-      summariesQuery,
-      (snap) => {
-        const list = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<DailySummary, 'id'>),
-        }));
-        list.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
-        setSummaries(list);
-        summariesLoaded = true;
-        finishIfReady();
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, summariesPath);
-      }
-    );
-
-    const entriesPath = `users/${uid}/entries`;
-    const entriesQuery = query(
-      collection(db, 'users', uid, 'entries'),
-      where('ownerId', '==', uid),
-      limit(250)
-    );
-    const unsubEntries = onSnapshot(
-      entriesQuery,
-      (snap) => {
-        const list = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<LedgerEntry, 'id'>),
-        }));
-        list.sort((a, b) => {
-          const dateCmp = b.dateKey.localeCompare(a.dateKey);
-          if (dateCmp !== 0) return dateCmp;
-          const aMs = a.createdAt?.toMillis() ?? Date.now();
-          const bMs = b.createdAt?.toMillis() ?? Date.now();
-          return bMs - aMs;
-        });
-        setEntries(list);
-        entriesLoaded = true;
-        finishIfReady();
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, entriesPath);
-      }
-    );
-
-    return () => {
-      unsubState();
-      unsubSummaries();
-      unsubEntries();
-    };
-  }, [authReady, uid]);
-
-  async function handleSignIn() {
-    setAuthError('');
-    setAuthBusy(true);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err) {
-      setAuthError(
-        err instanceof Error
-          ? err.message
-          : 'Google sign-in was cancelled or blocked.'
-      );
-    } finally {
-      setAuthBusy(false);
+  function handleRecordEntry(input: RecordEntryInput) {
+    const next = recordLedgerEntry(input);
+    setSnapshot(next);
+    if (selectedMonth !== 'all' && !input.dateKey.startsWith(selectedMonth)) {
+      setSelectedMonth(input.dateKey.slice(0, 7));
     }
   }
 
-  async function handleSignOut() {
-    await signOut(auth);
+  function handleDeleteEntry(entryId: string) {
+    setSnapshot(deleteLedgerEntry(entryId));
   }
 
-  async function handleSeedSample() {
-    if (!uid) return;
-    setSeeding(true);
-    try {
-      await seedSampleLedger(uid);
-    } finally {
-      setSeeding(false);
-    }
+  function handleUpdateSettings(unitPrice: number, lowStockThreshold: number) {
+    setSnapshot(updateBusinessSettings(unitPrice, lowStockThreshold));
+  }
+
+  function handleSeedSample() {
+    setSnapshot(seedSampleLedger());
+    setSelectedMonth(getCurrentMonthKey());
+    setSelectedDate('');
   }
 
   function handleExportCsv() {
-    const header = ['Date', 'Produced (pcs)', 'Sold (pcs)', 'Wastage (pcs)', 'Sales Count', 'Revenue (PHP)'];
-    const rows = [...summaries]
+    const rowsToExport =
+      selectedMonth === 'all'
+        ? dailySummaries
+        : dailySummaries.filter((d) => d.dateKey.startsWith(selectedMonth));
+
+    const header = [
+      'Date',
+      'Produced (pcs)',
+      'Sold (pcs)',
+      'Wastage (pcs)',
+      'Sales Count',
+      'Revenue (PHP)',
+    ];
+    const rows = [...rowsToExport]
       .sort((a, b) => a.dateKey.localeCompare(b.dateKey))
       .map((s) => [
         s.dateKey,
@@ -221,7 +100,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `egg-sales-ledger-${getLocalDateKey()}.csv`;
+    link.download = `egg-sales-${selectedMonth === 'all' ? 'all-months' : selectedMonth}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -229,30 +108,29 @@ export default function App() {
   }
 
   const todayKey = getLocalDateKey();
-  const unitPrice = businessState?.unitPrice ?? DEFAULT_UNIT_PRICE;
-  const lowStockThreshold = businessState?.lowStockThreshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
-  const currentStock = businessState?.currentStock ?? 0;
-  const totalProduced = businessState?.totalProduced ?? 0;
-  const totalSold = businessState?.totalSold ?? 0;
-  const totalWastage = businessState?.totalWastage ?? 0;
-  const totalRevenue = businessState?.totalRevenue ?? 0;
-
-  const todaySummary = useMemo(
-    () => summaries.find((s) => s.dateKey === todayKey),
-    [summaries, todayKey]
+  const focusDateKey = selectedDate || todayKey;
+  const focusDaySummary = useMemo(
+    () => dailySummaries.find((s) => s.dateKey === focusDateKey),
+    [dailySummaries, focusDateKey]
   );
 
-  const todayProduced = todaySummary?.producedQty ?? 0;
-  const todaySold = todaySummary?.soldQty ?? 0;
-  const todayRevenue = todaySummary?.revenue ?? 0;
-  const todaySalesCount = todaySummary?.salesCount ?? 0;
-
-  const stockStatus =
-    currentStock === 0
-      ? { label: 'Out of stock', tone: 'text-red-700' }
-      : currentStock <= lowStockThreshold
-      ? { label: `Low stock (under ${lowStockThreshold} pcs)`, tone: 'text-amber-700' }
-      : { label: 'Ready to sell', tone: 'text-emerald-700' };
+  const periodStats = useMemo(() => {
+    const filtered =
+      selectedMonth === 'all'
+        ? dailySummaries
+        : dailySummaries.filter((d) => d.dateKey.startsWith(selectedMonth));
+    return filtered.reduce(
+      (acc, d) => ({
+        produced: acc.produced + d.producedQty,
+        sold: acc.sold + d.soldQty,
+        wastage: acc.wastage + d.wastageQty,
+        revenue: acc.revenue + d.revenue,
+        salesCount: acc.salesCount + d.salesCount,
+        days: acc.days + 1,
+      }),
+      { produced: 0, sold: 0, wastage: 0, revenue: 0, salesCount: 0, days: 0 }
+    );
+  }, [dailySummaries, selectedMonth]);
 
   const paymentTotals = useMemo(() => {
     const map: Record<string, { count: number; qty: number; amount: number }> = {
@@ -262,20 +140,38 @@ export default function App() {
       Credit: { count: 0, qty: 0, amount: 0 },
     };
     for (const e of entries) {
-      if (e.type === 'sale' && map[e.paymentMethod]) {
+      if (e.type !== 'sale') continue;
+      if (selectedDate && e.dateKey !== selectedDate) continue;
+      if (!selectedDate && selectedMonth !== 'all' && !e.dateKey.startsWith(selectedMonth)) {
+        continue;
+      }
+      if (map[e.paymentMethod]) {
         map[e.paymentMethod].count += 1;
         map[e.paymentMethod].qty += e.quantity;
         map[e.paymentMethod].amount += e.totalAmount;
       }
     }
     return map;
-  }, [entries]);
+  }, [entries, selectedMonth, selectedDate]);
 
-  const isEmptyLedger =
-    !dataLoading &&
-    entries.length === 0 &&
-    totalProduced === 0 &&
-    totalSold === 0;
+  const {
+    unitPrice,
+    lowStockThreshold,
+    currentStock,
+    totalProduced,
+  } = businessState;
+
+  const displayStock = Math.max(0, currentStock);
+  const stockStatus =
+    totalProduced === 0
+      ? { label: 'Sales-only mode', tone: 'text-slate-500' }
+      : currentStock <= 0
+      ? { label: currentStock < 0 ? `Oversold by ${Math.abs(currentStock)} pcs` : 'Out of stock', tone: 'text-red-700' }
+      : currentStock <= lowStockThreshold
+      ? { label: `Low stock (under ${lowStockThreshold} pcs)`, tone: 'text-amber-700' }
+      : { label: 'Ready to sell', tone: 'text-emerald-700' };
+
+  const isEmptyLedger = entries.length === 0;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
@@ -308,427 +204,379 @@ export default function App() {
           </button>
 
           {/* Zone 2: Single-line Nav Links */}
-          {user && (
-            <nav
-              aria-label="Workspace views"
-              className="hidden md:flex items-center gap-6 text-sm font-medium"
-            >
-              {(
-                [
-                  { id: 'overview', label: 'Overview' },
-                  { id: 'production', label: 'Production' },
-                  { id: 'sales', label: 'Sales' },
-                  { id: 'ledger', label: 'Daily Ledger' },
-                ] as const
-              ).map((tab) => {
-                const isActive = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      isActive
-                        ? 'border-amber-600 text-slate-900 font-semibold'
-                        : 'border-transparent text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </nav>
-          )}
+          <nav
+            aria-label="Workspace views"
+            className="hidden md:flex items-center gap-6 text-sm font-medium"
+          >
+            {(
+              [
+                { id: 'overview', label: 'Overview' },
+                { id: 'sales', label: 'Sales Input' },
+                { id: 'production', label: 'Production' },
+                { id: 'ledger', label: 'Dates & Months' },
+              ] as const
+            ).map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isActive
+                      ? 'border-amber-600 text-slate-900 font-semibold'
+                      : 'border-transparent text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
 
           {/* Zone 3: Primary Action */}
           <div className="flex items-center gap-3 shrink-0">
-            {!authReady ? (
-              <div className="h-9 w-28 bg-slate-100 rounded-lg animate-pulse" />
-            ) : user ? (
-              <button
-                type="button"
-                onClick={() => setActiveTab('sales')}
-                className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Record Sale · {formatPHP(unitPrice)}
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={authBusy}
-                onClick={handleSignIn}
-                className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-              >
-                {authBusy ? 'Signing in...' : 'Sign in with Google'}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('sales')}
+              className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Record Sale · {formatPHP(unitPrice)}
+            </button>
           </div>
         </div>
       </header>
 
-      {/* Main Content */}
-      {!authReady ? (
-        <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-10">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="h-28 bg-white border border-slate-200 rounded-xl p-5 animate-pulse" />
-            ))}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* Mobile Navigation Bar */}
+        <div className="flex md:hidden items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto">
+          {(
+            [
+              { id: 'overview', label: 'Overview' },
+              { id: 'sales', label: 'Sales' },
+              { id: 'production', label: 'Production' },
+              { id: 'ledger', label: 'Months' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`flex-1 px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+                activeTab === tab.id
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Workspace Toolbar with Month & Date Monitoring Filter */}
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-1">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+              {activeTab === 'overview'
+                ? 'Sales & Inventory Monitor'
+                : activeTab === 'sales'
+                ? 'Egg Sales Input'
+                : activeTab === 'production'
+                ? 'Boiled Egg Production'
+                : 'Dates & Monthly Breakdown'}
+            </h1>
+            <p className="text-xs text-slate-500 mt-1">
+              <span>Unit price: {formatPHP(unitPrice)} / egg</span>
+              <span aria-hidden="true" className="mx-1.5">·</span>
+              <span>1 tray = 30 pcs ({formatPHP(unitPrice * 30)})</span>
+              <span aria-hidden="true" className="mx-1.5">·</span>
+              <span>Saved automatically in browser</span>
+            </p>
           </div>
-          <div className="h-96 bg-white border border-slate-200 rounded-xl animate-pulse" />
-        </main>
-      ) : !user ? (
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-12 flex flex-col justify-center">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-            <div className="lg:col-span-6 space-y-5">
-              <p className="text-xs font-medium text-amber-700">
-                Hard-Boiled Egg Operations · ₱15.00 per egg
-              </p>
-              <h1
-                className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-slate-900 leading-[1.12]"
-                style={{ textWrap: 'balance' }}
-              >
-                Track daily egg boiling, tray inventory, and ₱15 sales in one ledger.
-              </h1>
-              <p className="text-base text-slate-600 leading-relaxed max-w-xl">
-                Log boiled batches by tray or piece, ring up walk-in Cash or GCash orders at ₱15
-                each, deduct cracked or spoiled eggs, and monitor daily revenue without spreadsheets.
-              </p>
 
-              {authError && (
-                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3.5 py-2.5">
-                  {authError}
-                </p>
-              )}
-
-              <div className="pt-2 flex flex-wrap items-center gap-4">
-                <button
-                  type="button"
-                  disabled={authBusy}
-                  onClick={handleSignIn}
-                  className="px-6 py-3 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
-                >
-                  {authBusy ? 'Connecting to Google...' : 'Sign in with Google to Open Ledger'}
-                </button>
-                <span className="text-xs text-slate-500">
-                  Private cloud-synced records per account
-                </span>
-              </div>
-            </div>
-
-            <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900">Daily Workflow</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    30 eggs per tray · ₱15.00 standard unit price
-                  </p>
-                </div>
-                <span className="font-mono text-sm font-semibold text-amber-700">₱15.00 / pc</span>
-              </div>
-
-              <div className="space-y-4">
-                <div className="flex items-start justify-between gap-4 py-2 border-b border-slate-100">
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">01. Boil Production Batch</p>
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      Add trays (30 pcs) or custom piece counts directly to ready-to-sell stock.
-                    </p>
-                  </div>
-                  <span className="font-mono text-xs font-semibold text-emerald-700 whitespace-nowrap">
-                    +60 pcs
-                  </span>
-                </div>
-
-                <div className="flex items-start justify-between gap-4 py-2 border-b border-slate-100">
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">02. Ring Up ₱15 Sales</p>
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      One-tap presets for 1, 2, 5, 10, dozen, or full tray across Cash, GCash, Maya, or Credit.
-                    </p>
-                  </div>
-                  <span className="font-mono text-xs font-semibold text-amber-700 whitespace-nowrap">
-                    +₱450 / tray
-                  </span>
-                </div>
-
-                <div className="flex items-start justify-between gap-4 py-2">
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">03. Reconcile Wastage &amp; Close Day</p>
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      Log cracked shells or spoilage so physical tray counts match your revenue report.
-                    </p>
-                  </div>
-                  <span className="font-mono text-xs font-semibold text-slate-700 whitespace-nowrap">
-                    CSV Export
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </main>
-      ) : (
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
-          {/* Mobile Navigation Bar */}
-          <div className="flex md:hidden items-center gap-1 p-1 bg-slate-200/70 rounded-lg overflow-x-auto">
-            {(
-              [
-                { id: 'overview', label: 'Overview' },
-                { id: 'production', label: 'Production' },
-                { id: 'sales', label: 'Sales' },
-                { id: 'ledger', label: 'Daily Ledger' },
-              ] as const
-            ).map((tab) => (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Month Filter Control */}
+            <div className="inline-flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+              <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <label htmlFor="month-filter" className="sr-only">
+                Filter by month
+              </label>
+              <input
+                id="month-filter"
+                type="month"
+                value={selectedMonth === 'all' ? '' : selectedMonth}
+                onChange={(e) => {
+                  setSelectedMonth(e.target.value || 'all');
+                  setSelectedDate('');
+                }}
+                className="text-xs font-mono text-slate-800 bg-transparent focus:outline-none cursor-pointer"
+              />
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`flex-1 px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
-                  activeTab === tab.id
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600'
+                onClick={() => {
+                  setSelectedMonth(
+                    selectedMonth === 'all' ? getCurrentMonthKey() : 'all'
+                  );
+                  setSelectedDate('');
+                }}
+                className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  selectedMonth === 'all'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                {tab.label}
+                All Months
               </button>
-            ))}
-          </div>
-
-          {/* Workspace Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-4 pb-1">
-            <div>
-              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-                {activeTab === 'overview'
-                  ? 'Daily Operations Overview'
-                  : activeTab === 'production'
-                  ? 'Boiled Egg Production'
-                  : activeTab === 'sales'
-                  ? 'Egg Sales & POS'
-                  : 'Daily Summary Ledger'}
-              </h1>
-              <p className="text-xs text-slate-500 mt-1">
-                <span>Unit price: {formatPHP(unitPrice)} / egg</span>
-                <span aria-hidden="true" className="mx-1.5">·</span>
-                <span>1 tray = 30 pcs ({formatPHP(unitPrice * 30)})</span>
-                <span aria-hidden="true" className="mx-1.5">·</span>
-                <span>{formatDateLabel(todayKey)} ({todayKey})</span>
-              </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {isEmptyLedger && (
-                <button
-                  type="button"
-                  disabled={seeding}
-                  onClick={handleSeedSample}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  {seeding ? 'Loading Sample...' : 'Load Sample Week'}
-                </button>
-              )}
-
+            {selectedDate && (
               <button
                 type="button"
-                onClick={handleExportCsv}
-                disabled={summaries.length === 0}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
+                onClick={() => setSelectedDate('')}
+                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-mono font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5" />
-                Export CSV
+                <span>Date: {selectedDate}</span>
+                <X className="w-3 h-3" />
               </button>
+            )}
 
+            {isEmptyLedger && (
               <button
                 type="button"
-                onClick={() => setSettingsOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+                onClick={handleSeedSample}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors whitespace-nowrap cursor-pointer"
               >
-                <Settings className="w-3.5 h-3.5" />
-                Settings
+                <Sparkles className="w-3.5 h-3.5" />
+                Load Sample Data
               </button>
+            )}
 
-              <button
-                type="button"
-                onClick={handleSignOut}
-                title={user.email ?? 'Sign out'}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 hover:text-slate-900 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Sign out
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={dailySummaries.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              Price
+            </button>
+          </div>
+        </div>
+
+        {/* 4-Column KPI Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <p className="text-xs font-medium text-slate-500">
+              {selectedDate ? `${formatDateLabel(selectedDate)} Revenue` : "Today's Revenue"}
+            </p>
+            <p className="text-2xl font-bold font-mono text-slate-900 mt-1.5">
+              {formatPHP(focusDaySummary?.revenue ?? 0)}
+            </p>
+            <p className="text-xs text-slate-600 mt-2">
+              <span className="font-mono">{formatNumber(focusDaySummary?.soldQty ?? 0)}</span> eggs sold
+              <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
+              <span>
+                {formatNumber(focusDaySummary?.salesCount ?? 0)} sale
+                {(focusDaySummary?.salesCount ?? 0) === 1 ? '' : 's'}
+              </span>
+            </p>
           </div>
 
-          {/* 4-Column KPI Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
-              <p className="text-xs font-medium text-slate-500">Ready Inventory</p>
-              <p className="text-2xl font-bold font-mono text-slate-900 mt-1.5">
-                {formatNumber(currentStock)} pcs
-              </p>
-              <p className="text-xs mt-2">
-                <span className="text-slate-600">{formatTrayBreakdown(currentStock)}</span>
-                <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                <span className={`font-medium ${stockStatus.tone}`}>{stockStatus.label}</span>
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
-              <p className="text-xs font-medium text-slate-500">Today&apos;s Revenue</p>
-              <p className="text-2xl font-bold font-mono text-slate-900 mt-1.5">
-                {formatPHP(todayRevenue)}
-              </p>
-              <p className="text-xs text-slate-600 mt-2">
-                <span className="font-mono">{formatNumber(todaySold)}</span> eggs sold
-                <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                <span>
-                  {formatNumber(todaySalesCount)} sale{todaySalesCount === 1 ? '' : 's'}
-                </span>
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
-              <p className="text-xs font-medium text-slate-500">Today&apos;s Production</p>
-              <p className="text-2xl font-bold font-mono text-slate-900 mt-1.5">
-                {formatNumber(todayProduced)} pcs
-              </p>
-              <p className="text-xs text-slate-600 mt-2">
-                <span>{formatTrayBreakdown(todayProduced)} today</span>
-                <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                <span className="font-mono">Total {formatNumber(totalProduced)}</span>
-              </p>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-5">
-              <p className="text-xs font-medium text-slate-500">All-Time Revenue</p>
-              <p className="text-2xl font-bold font-mono text-amber-700 mt-1.5">
-                {formatPHP(totalRevenue)}
-              </p>
-              <p className="text-xs text-slate-600 mt-2">
-                <span className="font-mono">{formatNumber(totalSold)}</span> sold
-                <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                <span className="font-mono">{formatNumber(totalWastage)}</span> wastage
-              </p>
-            </div>
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <p className="text-xs font-medium text-slate-500">
+              {formatMonthLabel(selectedMonth)} Revenue
+            </p>
+            <p className="text-2xl font-bold font-mono text-amber-700 mt-1.5">
+              {formatPHP(periodStats.revenue)}
+            </p>
+            <p className="text-xs text-slate-600 mt-2">
+              <span className="font-mono">{formatNumber(periodStats.sold)}</span> eggs sold
+              <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
+              <span>{formatNumber(periodStats.days)} active day{periodStats.days === 1 ? '' : 's'}</span>
+            </p>
           </div>
 
-          {/* Tab Content */}
-          {activeTab === 'overview' && (
-            <>
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                <div className="lg:col-span-5">
-                  <QuickEntryPanel
-                    uid={uid!}
-                    unitPrice={unitPrice}
-                    currentStock={currentStock}
-                  />
-                </div>
-                <div className="lg:col-span-7 space-y-6">
-                  <PerformanceChart summaries={summaries} loading={dataLoading} />
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <p className="text-xs font-medium text-slate-500">Ready Inventory</p>
+            <p className="text-2xl font-bold font-mono text-slate-900 mt-1.5">
+              {formatNumber(displayStock)} pcs
+            </p>
+            <p className="text-xs mt-2">
+              <span className="text-slate-600">{formatTrayBreakdown(displayStock)}</span>
+              <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
+              <span className={`font-medium ${stockStatus.tone}`}>{stockStatus.label}</span>
+            </p>
+          </div>
 
-                  {/* Payment Channel Summary Strip */}
-                  <section className="bg-white border border-slate-200 rounded-xl p-5">
-                    <div className="flex items-center justify-between mb-3">
-                      <h2 className="text-sm font-semibold text-slate-900">
-                        Sales by Payment Channel
-                      </h2>
-                      <span className="text-xs text-slate-500 font-mono">
-                        From recent {formatNumber(entries.filter((e) => e.type === 'sale').length)} sales
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2 border-t border-slate-100">
-                      {(['Cash', 'GCash', 'Maya', 'Credit'] as const).map((method) => (
-                        <div key={method}>
-                          <p className="text-xs text-slate-500">{method}</p>
-                          <p className="text-base font-bold font-mono text-slate-900 mt-0.5">
-                            {formatPHP(paymentTotals[method].amount)}
-                          </p>
-                          <p className="text-[11px] font-mono text-slate-500 mt-0.5">
-                            {formatNumber(paymentTotals[method].qty)} pcs · {paymentTotals[method].count} tx
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                </div>
-              </div>
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <p className="text-xs font-medium text-slate-500">
+              {formatMonthLabel(selectedMonth)} Production
+            </p>
+            <p className="text-2xl font-bold font-mono text-slate-900 mt-1.5">
+              {formatNumber(periodStats.produced)} pcs
+            </p>
+            <p className="text-xs text-slate-600 mt-2">
+              <span>{formatTrayBreakdown(periodStats.produced)}</span>
+              <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
+              <span className="font-mono">{formatNumber(periodStats.wastage)} wastage</span>
+            </p>
+          </div>
+        </div>
 
-              <LedgerTable
-                entries={entries}
-                loading={dataLoading}
-                onDeleteEntry={(entry) => deleteLedgerEntry(uid!, entry)}
-              />
-            </>
-          )}
-
-          {activeTab === 'production' && (
+        {/* Tab Views */}
+        {activeTab === 'overview' && (
+          <>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               <div className="lg:col-span-5">
                 <QuickEntryPanel
-                  uid={uid!}
                   unitPrice={unitPrice}
                   currentStock={currentStock}
-                  initialMode="production"
-                  lockedMode
+                  totalProduced={totalProduced}
+                  selectedDateFilter={selectedDate}
+                  onRecordEntry={handleRecordEntry}
                 />
               </div>
-              <div className="lg:col-span-7">
-                <LedgerTable
-                  entries={entries}
-                  loading={dataLoading}
-                  fixedFilter="production"
-                  onDeleteEntry={(entry) => deleteLedgerEntry(uid!, entry)}
+              <div className="lg:col-span-7 space-y-6">
+                <PerformanceChart
+                  summaries={dailySummaries}
+                  selectedMonth={selectedMonth}
+                  selectedDate={selectedDate}
+                  onSelectDate={setSelectedDate}
                 />
+
+                {/* Payment Channel Summary Strip */}
+                <section className="bg-white border border-slate-200 rounded-xl p-5">
+                  <div className="flex items-center justify-between mb-3">
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Sales by Payment Channel
+                    </h2>
+                    <span className="text-xs text-slate-500 font-mono">
+                      {selectedDate
+                        ? selectedDate
+                        : formatMonthLabel(selectedMonth)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2 border-t border-slate-100">
+                    {(['Cash', 'GCash', 'Maya', 'Credit'] as const).map((method) => (
+                      <div key={method}>
+                        <p className="text-xs text-slate-500">{method}</p>
+                        <p className="text-base font-bold font-mono text-slate-900 mt-0.5">
+                          {formatPHP(paymentTotals[method].amount)}
+                        </p>
+                        <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                          {formatNumber(paymentTotals[method].qty)} pcs · {paymentTotals[method].count} tx
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </section>
               </div>
             </div>
-          )}
 
-          {activeTab === 'sales' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <div className="lg:col-span-5">
-                <QuickEntryPanel
-                  uid={uid!}
-                  unitPrice={unitPrice}
-                  currentStock={currentStock}
-                  initialMode="sale"
-                  lockedMode
-                />
-              </div>
-              <div className="lg:col-span-7">
-                <LedgerTable
-                  entries={entries}
-                  loading={dataLoading}
-                  fixedFilter="sale"
-                  onDeleteEntry={(entry) => deleteLedgerEntry(uid!, entry)}
-                />
-              </div>
-            </div>
-          )}
+            <LedgerTable
+              entries={entries}
+              selectedMonth={selectedMonth}
+              selectedDate={selectedDate}
+              onChangeDateFilter={setSelectedDate}
+              onDeleteEntry={handleDeleteEntry}
+            />
+          </>
+        )}
 
-          {activeTab === 'ledger' && (
-            <div className="space-y-6">
-              <DailySummaryTable
-                summaries={summaries}
-                loading={dataLoading}
-                onExportCsv={handleExportCsv}
+        {activeTab === 'sales' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-5">
+              <QuickEntryPanel
+                unitPrice={unitPrice}
+                currentStock={currentStock}
+                totalProduced={totalProduced}
+                initialMode="sale"
+                lockedMode
+                selectedDateFilter={selectedDate}
+                onRecordEntry={handleRecordEntry}
               />
+            </div>
+            <div className="lg:col-span-7">
               <LedgerTable
                 entries={entries}
-                loading={dataLoading}
-                onDeleteEntry={(entry) => deleteLedgerEntry(uid!, entry)}
+                fixedFilter="sale"
+                selectedMonth={selectedMonth}
+                selectedDate={selectedDate}
+                onChangeDateFilter={setSelectedDate}
+                onDeleteEntry={handleDeleteEntry}
               />
             </div>
-          )}
-        </main>
-      )}
+          </div>
+        )}
+
+        {activeTab === 'production' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-5">
+              <QuickEntryPanel
+                unitPrice={unitPrice}
+                currentStock={currentStock}
+                totalProduced={totalProduced}
+                initialMode="production"
+                lockedMode
+                selectedDateFilter={selectedDate}
+                onRecordEntry={handleRecordEntry}
+              />
+            </div>
+            <div className="lg:col-span-7">
+              <LedgerTable
+                entries={entries}
+                fixedFilter="production"
+                selectedMonth={selectedMonth}
+                selectedDate={selectedDate}
+                onChangeDateFilter={setSelectedDate}
+                onDeleteEntry={handleDeleteEntry}
+              />
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'ledger' && (
+          <div className="space-y-6">
+            <DailySummaryTable
+              summaries={dailySummaries}
+              monthlySummaries={monthlySummaries}
+              selectedMonth={selectedMonth}
+              onSelectMonth={(month) => {
+                setSelectedMonth(month);
+                setSelectedDate('');
+              }}
+              onSelectDate={(dk) => {
+                setSelectedDate(dk);
+                setActiveTab('overview');
+              }}
+              onExportCsv={handleExportCsv}
+            />
+            <LedgerTable
+              entries={entries}
+              selectedMonth={selectedMonth}
+              selectedDate={selectedDate}
+              onChangeDateFilter={setSelectedDate}
+              onDeleteEntry={handleDeleteEntry}
+            />
+          </div>
+        )}
+      </main>
 
       <SettingsModal
         isOpen={settingsOpen}
         unitPrice={unitPrice}
         lowStockThreshold={lowStockThreshold}
         onClose={() => setSettingsOpen(false)}
-        onSave={(nextPrice, nextThreshold) =>
-          updateBusinessSettings(uid!, nextPrice, nextThreshold)
-        }
+        onSave={handleUpdateSettings}
       />
     </div>
   );
