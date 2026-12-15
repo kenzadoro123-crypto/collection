@@ -3,9 +3,12 @@ import {
   DailySummary,
   DEFAULT_LOW_STOCK_THRESHOLD,
   DEFAULT_UNIT_PRICE,
+  EGGS_PER_TRAY,
   EntryType,
   LedgerEntry,
   LedgerSnapshot,
+  ManualPayable,
+  MAX_CUSTOMER_NAME_LENGTH,
   MAX_NOTE_LENGTH,
   MonthlySummary,
   PaymentMethod,
@@ -15,6 +18,7 @@ import { getLocalDateKey, shiftDateKey } from '../utils/formatters';
 
 const STORAGE_KEY = 'shell_and_ledger_store_v1';
 const DATE_KEY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_KEY_REGEX = /^\d{4}-\d{2}$/;
 
 export class BusinessRuleError extends Error {
   constructor(message: string) {
@@ -27,14 +31,22 @@ export interface RecordEntryInput {
   type: EntryType;
   dateKey: string;
   quantity: number;
+  traysCount?: number;
+  isMonthlyBatch?: boolean;
   unitPrice?: number;
+  paidAmount?: number;
   paymentMethod?: PaymentMethod;
+  customerName?: string;
   reason?: WastageReason;
   note?: string;
 }
 
 function sanitizeNote(note?: string): string {
   return (note ?? '').trim().slice(0, MAX_NOTE_LENGTH);
+}
+
+function sanitizeCustomerName(name?: string): string {
+  return (name ?? '').trim().slice(0, MAX_CUSTOMER_NAME_LENGTH);
 }
 
 function createId(): string {
@@ -44,8 +56,47 @@ function createId(): string {
   return `entry_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
+function roundMoney(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function normalizeEntry(raw: Partial<LedgerEntry>): LedgerEntry {
+  const type: EntryType =
+    raw.type === 'production' || raw.type === 'sale' || raw.type === 'wastage'
+      ? raw.type
+      : 'sale';
+  const totalAmount = typeof raw.totalAmount === 'number' ? raw.totalAmount : 0;
+  const paymentMethod: PaymentMethod = raw.paymentMethod ?? (type === 'sale' ? 'Cash' : 'N/A');
+  const paidAmount =
+    typeof raw.paidAmount === 'number'
+      ? Math.min(totalAmount, Math.max(0, raw.paidAmount))
+      : type === 'sale'
+      ? paymentMethod === 'Credit'
+        ? 0
+        : totalAmount
+      : 0;
+
+  return {
+    id: raw.id || createId(),
+    type,
+    dateKey: raw.dateKey || getLocalDateKey(),
+    quantity: Math.max(1, Math.floor(Number(raw.quantity) || 1)),
+    traysCount: typeof raw.traysCount === 'number' ? raw.traysCount : undefined,
+    isMonthlyBatch: Boolean(raw.isMonthlyBatch),
+    unitPrice: typeof raw.unitPrice === 'number' ? raw.unitPrice : 0,
+    totalAmount,
+    paidAmount,
+    paymentMethod,
+    customerName: typeof raw.customerName === 'string' ? raw.customerName : '',
+    reason: raw.reason ?? 'None',
+    note: typeof raw.note === 'string' ? raw.note : '',
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
+  };
+}
+
 function recomputeBusinessState(
   entries: LedgerEntry[],
+  manualPayables: ManualPayable[],
   unitPrice: number,
   lowStockThreshold: number
 ): BusinessState {
@@ -53,16 +104,26 @@ function recomputeBusinessState(
   let totalSold = 0;
   let totalWastage = 0;
   let totalRevenue = 0;
+  let totalCollected = 0;
+  let totalPayables = 0;
 
   for (const entry of entries) {
     if (entry.type === 'production') {
       totalProduced += entry.quantity;
     } else if (entry.type === 'sale') {
       totalSold += entry.quantity;
-      totalRevenue = Math.round((totalRevenue + entry.totalAmount) * 100) / 100;
+      totalRevenue = roundMoney(totalRevenue + entry.totalAmount);
+      totalCollected = roundMoney(totalCollected + entry.paidAmount);
+      totalPayables = roundMoney(
+        totalPayables + Math.max(0, entry.totalAmount - entry.paidAmount)
+      );
     } else {
       totalWastage += entry.quantity;
     }
+  }
+
+  for (const p of manualPayables) {
+    totalPayables = roundMoney(totalPayables + Math.max(0, p.totalAmount - p.paidAmount));
   }
 
   return {
@@ -73,6 +134,8 @@ function recomputeBusinessState(
     totalSold,
     totalWastage,
     totalRevenue,
+    totalCollected,
+    totalPayables,
     updatedAt: Date.now(),
   };
 }
@@ -87,9 +150,12 @@ function defaultSnapshot(): LedgerSnapshot {
       totalSold: 0,
       totalWastage: 0,
       totalRevenue: 0,
+      totalCollected: 0,
+      totalPayables: 0,
       updatedAt: Date.now(),
     },
     entries: [],
+    manualPayables: [],
   };
 }
 
@@ -98,7 +164,11 @@ export function loadLedgerSnapshot(): LedgerSnapshot {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultSnapshot();
     const parsed = JSON.parse(raw) as Partial<LedgerSnapshot>;
-    const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+    const rawEntries = Array.isArray(parsed.entries) ? parsed.entries : [];
+    const entries = rawEntries.map((e) => normalizeEntry(e));
+    const manualPayables = Array.isArray(parsed.manualPayables)
+      ? parsed.manualPayables
+      : [];
     const unitPrice =
       typeof parsed.businessState?.unitPrice === 'number' &&
       parsed.businessState.unitPrice >= 1
@@ -116,9 +186,21 @@ export function loadLedgerSnapshot(): LedgerSnapshot {
       return b.createdAt - a.createdAt;
     });
 
+    manualPayables.sort((a, b) => {
+      const dateCmp = b.dateKey.localeCompare(a.dateKey);
+      if (dateCmp !== 0) return dateCmp;
+      return b.createdAt - a.createdAt;
+    });
+
     return {
-      businessState: recomputeBusinessState(entries, unitPrice, lowStockThreshold),
+      businessState: recomputeBusinessState(
+        entries,
+        manualPayables,
+        unitPrice,
+        lowStockThreshold
+      ),
       entries,
+      manualPayables,
     };
   } catch {
     return defaultSnapshot();
@@ -143,6 +225,7 @@ export function buildDailySummaries(entries: LedgerEntry[]): DailySummary[] {
         soldQty: 0,
         wastageQty: 0,
         revenue: 0,
+        collected: 0,
         salesCount: 0,
         updatedAt: entry.createdAt,
       };
@@ -153,7 +236,8 @@ export function buildDailySummaries(entries: LedgerEntry[]): DailySummary[] {
       day.producedQty += entry.quantity;
     } else if (entry.type === 'sale') {
       day.soldQty += entry.quantity;
-      day.revenue = Math.round((day.revenue + entry.totalAmount) * 100) / 100;
+      day.revenue = roundMoney(day.revenue + entry.totalAmount);
+      day.collected = roundMoney(day.collected + entry.paidAmount);
       day.salesCount += 1;
     } else {
       day.wastageQty += entry.quantity;
@@ -179,6 +263,7 @@ export function buildMonthlySummaries(dailySummaries: DailySummary[]): MonthlySu
         soldQty: 0,
         wastageQty: 0,
         revenue: 0,
+        collected: 0,
         salesCount: 0,
         activeDays: 0,
       };
@@ -187,7 +272,8 @@ export function buildMonthlySummaries(dailySummaries: DailySummary[]): MonthlySu
     month.producedQty += day.producedQty;
     month.soldQty += day.soldQty;
     month.wastageQty += day.wastageQty;
-    month.revenue = Math.round((month.revenue + day.revenue) * 100) / 100;
+    month.revenue = roundMoney(month.revenue + day.revenue);
+    month.collected = roundMoney(month.collected + day.collected);
     month.salesCount += day.salesCount;
     month.activeDays += 1;
   }
@@ -210,9 +296,11 @@ export function recordLedgerEntry(input: RecordEntryInput): LedgerSnapshot {
 
   const current = loadLedgerSnapshot();
   const note = sanitizeNote(input.note);
+  const customerName = sanitizeCustomerName(input.customerName);
 
   let unitPrice = 0;
   let totalAmount = 0;
+  let paidAmount = 0;
   let paymentMethod: PaymentMethod = 'N/A';
   let reason: WastageReason = 'None';
 
@@ -221,14 +309,34 @@ export function recordLedgerEntry(input: RecordEntryInput): LedgerSnapshot {
       input.unitPrice !== undefined &&
       Number.isFinite(input.unitPrice) &&
       input.unitPrice >= 1
-        ? Math.round(input.unitPrice * 100) / 100
+        ? roundMoney(input.unitPrice)
         : current.businessState.unitPrice;
     unitPrice = effectivePrice;
-    totalAmount = Math.round(quantity * effectivePrice * 100) / 100;
+    totalAmount = roundMoney(quantity * effectivePrice);
     paymentMethod =
       input.paymentMethod && input.paymentMethod !== 'N/A'
         ? input.paymentMethod
         : 'Cash';
+
+    if (paymentMethod === 'Credit') {
+      if (!customerName) {
+        throw new BusinessRuleError(
+          'Customer name is required when recording a Credit / Payable sale.'
+        );
+      }
+      const initialPaid =
+        typeof input.paidAmount === 'number' && Number.isFinite(input.paidAmount)
+          ? roundMoney(Math.max(0, input.paidAmount))
+          : 0;
+      if (initialPaid > totalAmount) {
+        throw new BusinessRuleError(
+          'Initial payment cannot exceed the total sale amount.'
+        );
+      }
+      paidAmount = initialPaid;
+    } else {
+      paidAmount = totalAmount;
+    }
   } else if (input.type === 'wastage') {
     reason = input.reason && input.reason !== 'None' ? input.reason : 'Cracked';
   }
@@ -238,9 +346,13 @@ export function recordLedgerEntry(input: RecordEntryInput): LedgerSnapshot {
     type: input.type,
     dateKey: input.dateKey,
     quantity,
+    traysCount: input.traysCount,
+    isMonthlyBatch: input.isMonthlyBatch,
     unitPrice,
     totalAmount,
+    paidAmount,
     paymentMethod,
+    customerName: input.type === 'sale' ? customerName : '',
     reason,
     note,
     createdAt: Date.now(),
@@ -254,6 +366,7 @@ export function recordLedgerEntry(input: RecordEntryInput): LedgerSnapshot {
 
   const nextState = recomputeBusinessState(
     nextEntries,
+    current.manualPayables,
     current.businessState.unitPrice,
     current.businessState.lowStockThreshold
   );
@@ -261,6 +374,191 @@ export function recordLedgerEntry(input: RecordEntryInput): LedgerSnapshot {
   return saveLedgerSnapshot({
     businessState: nextState,
     entries: nextEntries,
+    manualPayables: current.manualPayables,
+  });
+}
+
+export function setMonthlyTrayProduction(
+  monthKey: string,
+  trays: number,
+  note?: string
+): LedgerSnapshot {
+  if (!MONTH_KEY_REGEX.test(monthKey)) {
+    throw new BusinessRuleError('Please select a valid month (YYYY-MM).');
+  }
+  const cleanTrays = Math.floor(trays);
+  if (!Number.isInteger(cleanTrays) || cleanTrays < 1 || cleanTrays > 5000) {
+    throw new BusinessRuleError('Monthly trays must be between 1 and 5,000.');
+  }
+
+  const current = loadLedgerSnapshot();
+  const existingIdx = current.entries.findIndex(
+    (e) => e.type === 'production' && e.isMonthlyBatch && e.dateKey.startsWith(monthKey)
+  );
+
+  const eggsQty = cleanTrays * EGGS_PER_TRAY;
+  const batchDate = `${monthKey}-01`;
+  const cleanNote =
+    sanitizeNote(note) || `Monthly production · ${cleanTrays} tray${cleanTrays === 1 ? '' : 's'}`;
+
+  let nextEntries: LedgerEntry[];
+  if (existingIdx >= 0) {
+    nextEntries = current.entries.map((e, i) =>
+      i === existingIdx
+        ? {
+            ...e,
+            quantity: eggsQty,
+            traysCount: cleanTrays,
+            note: cleanNote,
+            createdAt: Date.now(),
+          }
+        : e
+    );
+  } else {
+    const newEntry: LedgerEntry = {
+      id: createId(),
+      type: 'production',
+      dateKey: batchDate,
+      quantity: eggsQty,
+      traysCount: cleanTrays,
+      isMonthlyBatch: true,
+      unitPrice: 0,
+      totalAmount: 0,
+      paidAmount: 0,
+      paymentMethod: 'N/A',
+      customerName: '',
+      reason: 'None',
+      note: cleanNote,
+      createdAt: Date.now(),
+    };
+    nextEntries = [newEntry, ...current.entries];
+  }
+
+  nextEntries.sort((a, b) => {
+    const dateCmp = b.dateKey.localeCompare(a.dateKey);
+    if (dateCmp !== 0) return dateCmp;
+    return b.createdAt - a.createdAt;
+  });
+
+  const nextState = recomputeBusinessState(
+    nextEntries,
+    current.manualPayables,
+    current.businessState.unitPrice,
+    current.businessState.lowStockThreshold
+  );
+
+  return saveLedgerSnapshot({
+    businessState: nextState,
+    entries: nextEntries,
+    manualPayables: current.manualPayables,
+  });
+}
+
+export function addManualPayable(
+  customerName: string,
+  totalAmount: number,
+  dateKey: string,
+  note?: string
+): LedgerSnapshot {
+  const cleanName = sanitizeCustomerName(customerName);
+  if (!cleanName) {
+    throw new BusinessRuleError('Please enter the customer name.');
+  }
+  const cleanAmount = roundMoney(totalAmount);
+  if (!Number.isFinite(cleanAmount) || cleanAmount < 1 || cleanAmount > 1000000) {
+    throw new BusinessRuleError('Payable amount must be between ₱1 and ₱1,000,000.');
+  }
+  if (!DATE_KEY_REGEX.test(dateKey)) {
+    throw new BusinessRuleError('Please select a valid date.');
+  }
+
+  const current = loadLedgerSnapshot();
+  const nextPayable: ManualPayable = {
+    id: createId(),
+    customerName: cleanName,
+    dateKey,
+    totalAmount: cleanAmount,
+    paidAmount: 0,
+    note: sanitizeNote(note),
+    createdAt: Date.now(),
+  };
+
+  const nextManualPayables = [nextPayable, ...current.manualPayables].sort((a, b) => {
+    const dateCmp = b.dateKey.localeCompare(a.dateKey);
+    if (dateCmp !== 0) return dateCmp;
+    return b.createdAt - a.createdAt;
+  });
+
+  const nextState = recomputeBusinessState(
+    current.entries,
+    nextManualPayables,
+    current.businessState.unitPrice,
+    current.businessState.lowStockThreshold
+  );
+
+  return saveLedgerSnapshot({
+    businessState: nextState,
+    entries: current.entries,
+    manualPayables: nextManualPayables,
+  });
+}
+
+export function recordPayablePayment(
+  source: 'sale' | 'manual',
+  id: string,
+  paymentAmount: number
+): LedgerSnapshot {
+  const cleanPay = roundMoney(paymentAmount);
+  if (!Number.isFinite(cleanPay) || cleanPay <= 0) {
+    throw new BusinessRuleError('Enter a payment amount greater than ₱0.');
+  }
+
+  const current = loadLedgerSnapshot();
+  let nextEntries = current.entries;
+  let nextManualPayables = current.manualPayables;
+
+  if (source === 'sale') {
+    nextEntries = current.entries.map((e) => {
+      if (e.id !== id) return e;
+      const nextPaid = Math.min(e.totalAmount, roundMoney(e.paidAmount + cleanPay));
+      return { ...e, paidAmount: nextPaid };
+    });
+  } else {
+    nextManualPayables = current.manualPayables.map((p) => {
+      if (p.id !== id) return p;
+      const nextPaid = Math.min(p.totalAmount, roundMoney(p.paidAmount + cleanPay));
+      return { ...p, paidAmount: nextPaid };
+    });
+  }
+
+  const nextState = recomputeBusinessState(
+    nextEntries,
+    nextManualPayables,
+    current.businessState.unitPrice,
+    current.businessState.lowStockThreshold
+  );
+
+  return saveLedgerSnapshot({
+    businessState: nextState,
+    entries: nextEntries,
+    manualPayables: nextManualPayables,
+  });
+}
+
+export function deleteManualPayable(id: string): LedgerSnapshot {
+  const current = loadLedgerSnapshot();
+  const nextManualPayables = current.manualPayables.filter((p) => p.id !== id);
+  const nextState = recomputeBusinessState(
+    current.entries,
+    nextManualPayables,
+    current.businessState.unitPrice,
+    current.businessState.lowStockThreshold
+  );
+
+  return saveLedgerSnapshot({
+    businessState: nextState,
+    entries: current.entries,
+    manualPayables: nextManualPayables,
   });
 }
 
@@ -269,6 +567,7 @@ export function deleteLedgerEntry(entryId: string): LedgerSnapshot {
   const nextEntries = current.entries.filter((e) => e.id !== entryId);
   const nextState = recomputeBusinessState(
     nextEntries,
+    current.manualPayables,
     current.businessState.unitPrice,
     current.businessState.lowStockThreshold
   );
@@ -276,6 +575,7 @@ export function deleteLedgerEntry(entryId: string): LedgerSnapshot {
   return saveLedgerSnapshot({
     businessState: nextState,
     entries: nextEntries,
+    manualPayables: current.manualPayables,
   });
 }
 
@@ -283,7 +583,7 @@ export function updateBusinessSettings(
   unitPrice: number,
   lowStockThreshold: number
 ): LedgerSnapshot {
-  const cleanPrice = Math.round(unitPrice * 100) / 100;
+  const cleanPrice = roundMoney(unitPrice);
   const cleanThreshold = Math.round(lowStockThreshold);
 
   if (!Number.isFinite(cleanPrice) || cleanPrice < 1 || cleanPrice > 10000) {
@@ -302,6 +602,7 @@ export function updateBusinessSettings(
   const current = loadLedgerSnapshot();
   const nextState = recomputeBusinessState(
     current.entries,
+    current.manualPayables,
     cleanPrice,
     cleanThreshold
   );
@@ -309,6 +610,7 @@ export function updateBusinessSettings(
   return saveLedgerSnapshot({
     businessState: nextState,
     entries: current.entries,
+    manualPayables: current.manualPayables,
   });
 }
 
@@ -316,21 +618,24 @@ export function seedSampleLedger(): LedgerSnapshot {
   const today = getLocalDateKey();
   const yesterday = shiftDateKey(today, -1);
   const twoDaysAgo = shiftDateKey(today, -2);
-  const lastMonthDate = shiftDateKey(today, -32);
   const now = Date.now();
 
   const entries: LedgerEntry[] = [
     {
       id: createId(),
       type: 'production',
-      dateKey: today,
-      quantity: 60,
+      dateKey: `${today.slice(0, 7)}-01`,
+      quantity: 300,
+      traysCount: 10,
+      isMonthlyBatch: true,
       unitPrice: 0,
       totalAmount: 0,
+      paidAmount: 0,
       paymentMethod: 'N/A',
+      customerName: '',
       reason: 'None',
-      note: '2 trays fresh boiled batch',
-      createdAt: now - 1000,
+      note: 'Monthly production · 10 trays',
+      createdAt: now - 3000,
     },
     {
       id: createId(),
@@ -339,46 +644,26 @@ export function seedSampleLedger(): LedgerSnapshot {
       quantity: 36,
       unitPrice: DEFAULT_UNIT_PRICE,
       totalAmount: 540,
-      paymentMethod: 'Cash',
+      paidAmount: 540,
+      paymentMethod: 'MariBank QR',
+      customerName: 'Ate Liza Store',
       reason: 'None',
-      note: 'Morning counter sales',
+      note: 'Morning counter pickup',
       createdAt: now,
-    },
-    {
-      id: createId(),
-      type: 'production',
-      dateKey: yesterday,
-      quantity: 90,
-      unitPrice: 0,
-      totalAmount: 0,
-      paymentMethod: 'N/A',
-      reason: 'None',
-      note: '3 trays boiled (market + afternoon)',
-      createdAt: now - 86400000,
     },
     {
       id: createId(),
       type: 'sale',
       dateKey: yesterday,
-      quantity: 75,
+      quantity: 30,
       unitPrice: DEFAULT_UNIT_PRICE,
-      totalAmount: 1125,
-      paymentMethod: 'Cash',
+      totalAmount: 450,
+      paidAmount: 0,
+      paymentMethod: 'Credit',
+      customerName: 'Mang Tony',
       reason: 'None',
-      note: 'Walk-in & terminal customers',
+      note: '1 tray · due Friday',
       createdAt: now - 86000000,
-    },
-    {
-      id: createId(),
-      type: 'production',
-      dateKey: twoDaysAgo,
-      quantity: 60,
-      unitPrice: 0,
-      totalAmount: 0,
-      paymentMethod: 'N/A',
-      reason: 'None',
-      note: '2 trays boiled (morning batch)',
-      createdAt: now - 172800000,
     },
     {
       id: createId(),
@@ -387,40 +672,19 @@ export function seedSampleLedger(): LedgerSnapshot {
       quantity: 50,
       unitPrice: DEFAULT_UNIT_PRICE,
       totalAmount: 750,
-      paymentMethod: 'GCash',
-      reason: 'None',
-      note: 'Office snack order',
-      createdAt: now - 172000000,
-    },
-    {
-      id: createId(),
-      type: 'production',
-      dateKey: lastMonthDate,
-      quantity: 60,
-      unitPrice: 0,
-      totalAmount: 0,
-      paymentMethod: 'N/A',
-      reason: 'None',
-      note: '2 trays previous month batch',
-      createdAt: now - 2764800000,
-    },
-    {
-      id: createId(),
-      type: 'sale',
-      dateKey: lastMonthDate,
-      quantity: 58,
-      unitPrice: DEFAULT_UNIT_PRICE,
-      totalAmount: 870,
+      paidAmount: 750,
       paymentMethod: 'Cash',
+      customerName: 'Office Canteen',
       reason: 'None',
-      note: 'Full day counter sales',
-      createdAt: now - 2764000000,
+      note: 'Afternoon batch order',
+      createdAt: now - 172000000,
     },
   ];
 
   const current = loadLedgerSnapshot();
   const nextState = recomputeBusinessState(
     entries,
+    [],
     current.businessState.unitPrice,
     current.businessState.lowStockThreshold
   );
@@ -428,22 +692,6 @@ export function seedSampleLedger(): LedgerSnapshot {
   return saveLedgerSnapshot({
     businessState: nextState,
     entries,
-  });
-}
-
-export function clearAllLedgerData(): LedgerSnapshot {
-  const current = loadLedgerSnapshot();
-  return saveLedgerSnapshot({
-    businessState: {
-      unitPrice: current.businessState.unitPrice,
-      lowStockThreshold: current.businessState.lowStockThreshold,
-      currentStock: 0,
-      totalProduced: 0,
-      totalSold: 0,
-      totalWastage: 0,
-      totalRevenue: 0,
-      updatedAt: Date.now(),
-    },
-    entries: [],
+    manualPayables: [],
   });
 }

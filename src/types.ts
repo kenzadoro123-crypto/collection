@@ -1,5 +1,5 @@
 export type EntryType = 'production' | 'sale' | 'wastage';
-export type PaymentMethod = 'Cash' | 'GCash' | 'Maya' | 'Credit' | 'N/A';
+export type PaymentMethod = 'Cash' | 'MariBank QR' | 'GCash' | 'Maya' | 'Credit' | 'N/A';
 export type WastageReason = 'None' | 'Cracked' | 'Spoiled' | 'Personal' | 'Other';
 
 export interface BusinessState {
@@ -10,6 +10,8 @@ export interface BusinessState {
   totalSold: number;
   totalWastage: number;
   totalRevenue: number;
+  totalCollected: number;
+  totalPayables: number;
   updatedAt: number;
 }
 
@@ -20,6 +22,7 @@ export interface DailySummary {
   soldQty: number;
   wastageQty: number;
   revenue: number;
+  collected: number;
   salesCount: number;
   updatedAt: number;
 }
@@ -30,6 +33,7 @@ export interface MonthlySummary {
   soldQty: number;
   wastageQty: number;
   revenue: number;
+  collected: number;
   salesCount: number;
   activeDays: number;
 }
@@ -38,11 +42,25 @@ export interface LedgerEntry {
   id: string;
   type: EntryType;
   dateKey: string; // YYYY-MM-DD
-  quantity: number;
+  quantity: number; // in individual eggs (1 tray = 30 eggs)
+  traysCount?: number; // optional tray count when logged by trays
+  isMonthlyBatch?: boolean; // true when logged as a monthly tray production total
   unitPrice: number;
   totalAmount: number;
+  paidAmount: number; // for sales: amount paid so far (equals totalAmount when fully paid)
   paymentMethod: PaymentMethod;
+  customerName: string; // empty string for walk-in
   reason: WastageReason;
+  note: string;
+  createdAt: number;
+}
+
+export interface ManualPayable {
+  id: string;
+  customerName: string;
+  dateKey: string;
+  totalAmount: number;
+  paidAmount: number;
   note: string;
   createdAt: number;
 }
@@ -50,9 +68,12 @@ export interface LedgerEntry {
 export interface LedgerSnapshot {
   businessState: BusinessState;
   entries: LedgerEntry[];
+  manualPayables: ManualPayable[];
 }
 
 export const DEFAULT_UNIT_PRICE = 15;
 export const DEFAULT_LOW_STOCK_THRESHOLD = 30;
 export const MAX_NOTE_LENGTH = 160;
+export const MAX_CUSTOMER_NAME_LENGTH = 80;
 export const EGGS_PER_TRAY = 30;
+export const MARIBANK_QR_PATH = '/assets/aistudio/image_72ccc887.png';

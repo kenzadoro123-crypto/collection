@@ -2,19 +2,24 @@ import { useMemo, useState } from 'react';
 import {
   Calendar,
   Download,
+  QrCode,
   Settings,
   Sparkles,
   X,
 } from 'lucide-react';
-import { LedgerSnapshot } from './types';
+import { EGGS_PER_TRAY, LedgerSnapshot } from './types';
 import {
+  addManualPayable,
   buildDailySummaries,
   buildMonthlySummaries,
   deleteLedgerEntry,
+  deleteManualPayable,
   loadLedgerSnapshot,
   recordLedgerEntry,
   RecordEntryInput,
+  recordPayablePayment,
   seedSampleLedger,
+  setMonthlyTrayProduction,
   updateBusinessSettings,
 } from './services/ledgerService';
 import {
@@ -30,9 +35,11 @@ import { QuickEntryPanel } from './components/QuickEntryPanel';
 import { PerformanceChart } from './components/PerformanceChart';
 import { LedgerTable } from './components/LedgerTable';
 import { DailySummaryTable } from './components/DailySummaryTable';
+import { CustomersPayablesView } from './components/CustomersPayablesView';
+import { PaymentQrModal } from './components/PaymentQrModal';
 import { SettingsModal } from './components/SettingsModal';
 
-type NavTab = 'overview' | 'sales' | 'production' | 'ledger';
+type NavTab = 'overview' | 'sales' | 'production' | 'payables' | 'ledger';
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<LedgerSnapshot>(() => loadLedgerSnapshot());
@@ -40,14 +47,34 @@ export default function App() {
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentMonthKey());
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [qrModalState, setQrModalState] = useState<{
+    open: boolean;
+    amountDue?: number;
+    customerName?: string;
+  }>({ open: false });
 
-  const { businessState, entries } = snapshot;
+  const { businessState, entries, manualPayables } = snapshot;
 
   const dailySummaries = useMemo(() => buildDailySummaries(entries), [entries]);
   const monthlySummaries = useMemo(
     () => buildMonthlySummaries(dailySummaries),
     [dailySummaries]
   );
+
+  const knownCustomers = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of entries) {
+      if (e.customerName) set.add(e.customerName);
+    }
+    for (const p of manualPayables) {
+      if (p.customerName) set.add(p.customerName);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [entries, manualPayables]);
+
+  function openQrModal(amountDue?: number, customerName?: string) {
+    setQrModalState({ open: true, amountDue, customerName });
+  }
 
   function handleRecordEntry(input: RecordEntryInput) {
     const next = recordLedgerEntry(input);
@@ -57,8 +84,37 @@ export default function App() {
     }
   }
 
+  function handleSetMonthlyTrays(monthKey: string, trays: number, note?: string) {
+    const next = setMonthlyTrayProduction(monthKey, trays, note);
+    setSnapshot(next);
+    if (selectedMonth !== 'all' && selectedMonth !== monthKey) {
+      setSelectedMonth(monthKey);
+    }
+  }
+
   function handleDeleteEntry(entryId: string) {
     setSnapshot(deleteLedgerEntry(entryId));
+  }
+
+  function handleAddManualPayable(
+    customerName: string,
+    totalAmount: number,
+    dateKey: string,
+    note?: string
+  ) {
+    setSnapshot(addManualPayable(customerName, totalAmount, dateKey, note));
+  }
+
+  function handleRecordPayment(
+    source: 'sale' | 'manual',
+    id: string,
+    paymentAmount: number
+  ) {
+    setSnapshot(recordPayablePayment(source, id, paymentAmount));
+  }
+
+  function handleDeleteManualPayable(id: string) {
+    setSnapshot(deleteManualPayable(id));
   }
 
   function handleUpdateSettings(unitPrice: number, lowStockThreshold: number) {
@@ -125,16 +181,18 @@ export default function App() {
         sold: acc.sold + d.soldQty,
         wastage: acc.wastage + d.wastageQty,
         revenue: acc.revenue + d.revenue,
+        collected: acc.collected + d.collected,
         salesCount: acc.salesCount + d.salesCount,
         days: acc.days + 1,
       }),
-      { produced: 0, sold: 0, wastage: 0, revenue: 0, salesCount: 0, days: 0 }
+      { produced: 0, sold: 0, wastage: 0, revenue: 0, collected: 0, salesCount: 0, days: 0 }
     );
   }, [dailySummaries, selectedMonth]);
 
   const paymentTotals = useMemo(() => {
     const map: Record<string, { count: number; qty: number; amount: number }> = {
       Cash: { count: 0, qty: 0, amount: 0 },
+      'MariBank QR': { count: 0, qty: 0, amount: 0 },
       GCash: { count: 0, qty: 0, amount: 0 },
       Maya: { count: 0, qty: 0, amount: 0 },
       Credit: { count: 0, qty: 0, amount: 0 },
@@ -154,24 +212,29 @@ export default function App() {
     return map;
   }, [entries, selectedMonth, selectedDate]);
 
+  const openPayablesCount = useMemo(() => {
+    const saleOpen = entries.filter(
+      (e) => e.type === 'sale' && e.totalAmount - e.paidAmount > 0.009
+    ).length;
+    const manualOpen = manualPayables.filter(
+      (p) => p.totalAmount - p.paidAmount > 0.009
+    ).length;
+    return saleOpen + manualOpen;
+  }, [entries, manualPayables]);
+
   const {
     unitPrice,
     lowStockThreshold,
     currentStock,
     totalProduced,
+    totalPayables,
   } = businessState;
 
   const displayStock = Math.max(0, currentStock);
-  const stockStatus =
-    totalProduced === 0
-      ? { label: 'Sales-only mode', tone: 'text-slate-500' }
-      : currentStock <= 0
-      ? { label: currentStock < 0 ? `Oversold by ${Math.abs(currentStock)} pcs` : 'Out of stock', tone: 'text-red-700' }
-      : currentStock <= lowStockThreshold
-      ? { label: `Low stock (under ${lowStockThreshold} pcs)`, tone: 'text-amber-700' }
-      : { label: 'Ready to sell', tone: 'text-emerald-700' };
-
-  const isEmptyLedger = entries.length === 0;
+  const periodTrays = (periodStats.produced / EGGS_PER_TRAY).toFixed(
+    periodStats.produced % EGGS_PER_TRAY === 0 ? 0 : 1
+  );
+  const isEmptyLedger = entries.length === 0 && manualPayables.length === 0;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
@@ -203,7 +266,7 @@ export default function App() {
             <span>Shell &amp; Ledger</span>
           </button>
 
-          {/* Zone 2: Single-line Nav Links */}
+          {/* Zone 2: 5 concise single-line nav links */}
           <nav
             aria-label="Workspace views"
             className="hidden md:flex items-center gap-6 text-sm font-medium"
@@ -213,6 +276,7 @@ export default function App() {
                 { id: 'overview', label: 'Overview' },
                 { id: 'sales', label: 'Sales Input' },
                 { id: 'production', label: 'Production' },
+                { id: 'payables', label: 'Payables' },
                 { id: 'ledger', label: 'Dates & Months' },
               ] as const
             ).map((tab) => {
@@ -254,7 +318,8 @@ export default function App() {
             [
               { id: 'overview', label: 'Overview' },
               { id: 'sales', label: 'Sales' },
-              { id: 'production', label: 'Production' },
+              { id: 'production', label: 'Trays' },
+              { id: 'payables', label: 'Payables' },
               { id: 'ledger', label: 'Months' },
             ] as const
           ).map((tab) => (
@@ -262,7 +327,7 @@ export default function App() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`flex-1 px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+              className={`flex-1 px-2.5 py-1.5 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
                 activeTab === tab.id
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600'
@@ -273,7 +338,7 @@ export default function App() {
           ))}
         </div>
 
-        {/* Workspace Toolbar with Month & Date Monitoring Filter */}
+        {/* Workspace Toolbar with Month Filter & Payment QR */}
         <div className="flex flex-wrap items-center justify-between gap-4 pb-1">
           <div>
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
@@ -282,7 +347,9 @@ export default function App() {
                 : activeTab === 'sales'
                 ? 'Egg Sales Input'
                 : activeTab === 'production'
-                ? 'Boiled Egg Production'
+                ? 'Monthly Tray Production'
+                : activeTab === 'payables'
+                ? 'Customers & Payables'
                 : 'Dates & Monthly Breakdown'}
             </h1>
             <p className="text-xs text-slate-500 mt-1">
@@ -290,7 +357,7 @@ export default function App() {
               <span aria-hidden="true" className="mx-1.5">·</span>
               <span>1 tray = 30 pcs ({formatPHP(unitPrice * 30)})</span>
               <span aria-hidden="true" className="mx-1.5">·</span>
-              <span>Saved automatically in browser</span>
+              <span>MariBank QR &amp; customer payables active</span>
             </p>
           </div>
 
@@ -339,6 +406,15 @@ export default function App() {
                 <X className="w-3 h-3" />
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => openQrModal()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <QrCode className="w-3.5 h-3.5 text-amber-600" />
+              Payment QR
+            </button>
 
             {isEmptyLedger && (
               <button
@@ -393,41 +469,50 @@ export default function App() {
 
           <div className="bg-white border border-slate-200 rounded-xl p-5">
             <p className="text-xs font-medium text-slate-500">
-              {formatMonthLabel(selectedMonth)} Revenue
+              {formatMonthLabel(selectedMonth)} Sales
             </p>
             <p className="text-2xl font-bold font-mono text-amber-700 mt-1.5">
               {formatPHP(periodStats.revenue)}
             </p>
             <p className="text-xs text-slate-600 mt-2">
-              <span className="font-mono">{formatNumber(periodStats.sold)}</span> eggs sold
+              <span className="font-mono">{formatNumber(periodStats.sold)}</span> pcs
               <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-              <span>{formatNumber(periodStats.days)} active day{periodStats.days === 1 ? '' : 's'}</span>
+              <span className="font-mono">{formatPHP(periodStats.collected)}</span> collected
             </p>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-5">
-            <p className="text-xs font-medium text-slate-500">Ready Inventory</p>
+          <button
+            type="button"
+            onClick={() => setActiveTab('payables')}
+            className="bg-white border border-slate-200 hover:border-amber-300 rounded-xl p-5 text-left transition-colors cursor-pointer"
+          >
+            <p className="text-xs font-medium text-slate-500">Customer Payables</p>
             <p className="text-2xl font-bold font-mono text-slate-900 mt-1.5">
-              {formatNumber(displayStock)} pcs
+              {formatPHP(totalPayables)}
             </p>
             <p className="text-xs mt-2">
-              <span className="text-slate-600">{formatTrayBreakdown(displayStock)}</span>
+              <span className="font-mono text-slate-600">{formatNumber(openPayablesCount)}</span>{' '}
+              <span className="text-slate-600">
+                open account{openPayablesCount === 1 ? '' : 's'}
+              </span>
               <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-              <span className={`font-medium ${stockStatus.tone}`}>{stockStatus.label}</span>
+              <span className="text-amber-700 font-medium">Manage</span>
             </p>
-          </div>
+          </button>
 
           <div className="bg-white border border-slate-200 rounded-xl p-5">
             <p className="text-xs font-medium text-slate-500">
               {formatMonthLabel(selectedMonth)} Production
             </p>
             <p className="text-2xl font-bold font-mono text-slate-900 mt-1.5">
-              {formatNumber(periodStats.produced)} pcs
+              {periodTrays} trays
             </p>
             <p className="text-xs text-slate-600 mt-2">
-              <span>{formatTrayBreakdown(periodStats.produced)}</span>
+              <span className="font-mono">{formatNumber(periodStats.produced)}</span> pcs boiled
               <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-              <span className="font-mono">{formatNumber(periodStats.wastage)} wastage</span>
+              <span className="font-mono">
+                {totalProduced > 0 ? `${formatNumber(displayStock)} left` : formatTrayBreakdown(displayStock)}
+              </span>
             </p>
           </div>
         </div>
@@ -441,8 +526,12 @@ export default function App() {
                   unitPrice={unitPrice}
                   currentStock={currentStock}
                   totalProduced={totalProduced}
+                  knownCustomers={knownCustomers}
                   selectedDateFilter={selectedDate}
+                  selectedMonth={selectedMonth}
                   onRecordEntry={handleRecordEntry}
+                  onSetMonthlyTrays={handleSetMonthlyTrays}
+                  onShowQr={openQrModal}
                 />
               </div>
               <div className="lg:col-span-7 space-y-6">
@@ -457,7 +546,7 @@ export default function App() {
                 <section className="bg-white border border-slate-200 rounded-xl p-5">
                   <div className="flex items-center justify-between mb-3">
                     <h2 className="text-sm font-semibold text-slate-900">
-                      Sales by Payment Channel
+                      Sales by Payment Terms
                     </h2>
                     <span className="text-xs text-slate-500 font-mono">
                       {selectedDate
@@ -465,10 +554,12 @@ export default function App() {
                         : formatMonthLabel(selectedMonth)}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2 border-t border-slate-100">
-                    {(['Cash', 'GCash', 'Maya', 'Credit'] as const).map((method) => (
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 pt-2 border-t border-slate-100">
+                    {(['Cash', 'MariBank QR', 'GCash', 'Maya', 'Credit'] as const).map((method) => (
                       <div key={method}>
-                        <p className="text-xs text-slate-500">{method}</p>
+                        <p className="text-xs text-slate-500">
+                          {method === 'Credit' ? 'Payable' : method}
+                        </p>
                         <p className="text-base font-bold font-mono text-slate-900 mt-0.5">
                           {formatPHP(paymentTotals[method].amount)}
                         </p>
@@ -499,10 +590,14 @@ export default function App() {
                 unitPrice={unitPrice}
                 currentStock={currentStock}
                 totalProduced={totalProduced}
+                knownCustomers={knownCustomers}
                 initialMode="sale"
                 lockedMode
                 selectedDateFilter={selectedDate}
+                selectedMonth={selectedMonth}
                 onRecordEntry={handleRecordEntry}
+                onSetMonthlyTrays={handleSetMonthlyTrays}
+                onShowQr={openQrModal}
               />
             </div>
             <div className="lg:col-span-7">
@@ -525,10 +620,14 @@ export default function App() {
                 unitPrice={unitPrice}
                 currentStock={currentStock}
                 totalProduced={totalProduced}
+                knownCustomers={knownCustomers}
                 initialMode="production"
                 lockedMode
                 selectedDateFilter={selectedDate}
+                selectedMonth={selectedMonth}
                 onRecordEntry={handleRecordEntry}
+                onSetMonthlyTrays={handleSetMonthlyTrays}
+                onShowQr={openQrModal}
               />
             </div>
             <div className="lg:col-span-7">
@@ -542,6 +641,18 @@ export default function App() {
               />
             </div>
           </div>
+        )}
+
+        {activeTab === 'payables' && (
+          <CustomersPayablesView
+            entries={entries}
+            manualPayables={manualPayables}
+            unitPrice={unitPrice}
+            onAddManualPayable={handleAddManualPayable}
+            onRecordPayment={handleRecordPayment}
+            onDeleteManualPayable={handleDeleteManualPayable}
+            onShowQr={openQrModal}
+          />
         )}
 
         {activeTab === 'ledger' && (
@@ -570,6 +681,13 @@ export default function App() {
           </div>
         )}
       </main>
+
+      <PaymentQrModal
+        isOpen={qrModalState.open}
+        amountDue={qrModalState.amountDue}
+        customerName={qrModalState.customerName}
+        onClose={() => setQrModalState({ open: false })}
+      />
 
       <SettingsModal
         isOpen={settingsOpen}

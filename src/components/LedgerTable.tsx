@@ -37,6 +37,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
       if (!q) return true;
       return (
         entry.note.toLowerCase().includes(q) ||
+        entry.customerName.toLowerCase().includes(q) ||
         entry.paymentMethod.toLowerCase().includes(q) ||
         entry.reason.toLowerCase().includes(q) ||
         entry.dateKey.includes(q)
@@ -52,7 +53,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
             {fixedFilter === 'sale'
               ? 'Sales Transactions'
               : fixedFilter === 'production'
-              ? 'Production Batch History'
+              ? 'Production Tray & Batch History'
               : 'Transactions & Activity'}
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
@@ -115,7 +116,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search notes or method..."
+              placeholder="Search customer or note..."
               aria-label="Search ledger entries"
               className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg w-44 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600 focus:bg-white"
             />
@@ -128,7 +129,7 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
           <p className="text-sm font-medium text-slate-800">No entries match this filter</p>
           <p className="text-xs text-slate-500 mt-1">
             {entries.length === 0
-              ? 'Use the form to record your first ₱15 egg sale or boiled batch.'
+              ? 'Use the form to record your first ₱15 egg sale or tray production.'
               : 'Try clearing the date/month filter or switching tabs.'}
           </p>
         </div>
@@ -139,9 +140,9 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
               <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold text-slate-500">
                 <th className="py-2.5 px-5">Date</th>
                 <th className="py-2.5 px-4">Type</th>
-                <th className="py-2.5 px-4">Details &amp; Note</th>
+                <th className="py-2.5 px-4">Customer / Details</th>
                 <th className="py-2.5 px-4 text-right">Qty</th>
-                <th className="py-2.5 px-4 text-right">Revenue</th>
+                <th className="py-2.5 px-4 text-right">Amount</th>
                 <th className="py-2.5 px-5 text-right">Action</th>
               </tr>
             </thead>
@@ -162,11 +163,27 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                     : 'text-red-700 font-semibold';
                 const qtyPrefix = entry.type === 'production' ? '+' : '−';
 
+                const balanceDue =
+                  entry.type === 'sale'
+                    ? Math.max(0, Math.round((entry.totalAmount - entry.paidAmount) * 100) / 100)
+                    : 0;
+
                 const detailParts: string[] = [];
                 if (entry.type === 'sale') {
-                  detailParts.push(`${entry.paymentMethod} · ${formatPHP(entry.unitPrice)}/pc`);
+                  if (entry.customerName) detailParts.push(entry.customerName);
+                  detailParts.push(
+                    entry.paymentMethod === 'Credit'
+                      ? balanceDue > 0
+                        ? `Payable (Due ${formatPHP(balanceDue)})`
+                        : 'Payable (Settled)'
+                      : entry.paymentMethod
+                  );
                 } else if (entry.type === 'wastage') {
                   detailParts.push(entry.reason);
+                } else if (entry.isMonthlyBatch && entry.traysCount) {
+                  detailParts.push(`${entry.traysCount} trays monthly batch`);
+                } else if (entry.traysCount) {
+                  detailParts.push(`${entry.traysCount} trays boiled`);
                 } else {
                   detailParts.push('Boiled batch');
                 }
@@ -176,7 +193,9 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                   <tr key={entry.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-2.5 px-5 whitespace-nowrap">
                       <span className="font-medium text-slate-900">
-                        {formatDateLabel(entry.dateKey)}
+                        {entry.isMonthlyBatch
+                          ? `${entry.dateKey.slice(0, 7)} (Month)`
+                          : formatDateLabel(entry.dateKey)}
                       </span>
                       <span className="block text-[11px] font-mono text-slate-400">
                         {entry.dateKey}
@@ -185,15 +204,26 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                     <td className={`py-2.5 px-4 whitespace-nowrap ${typeTextColor}`}>
                       {typeLabel}
                     </td>
-                    <td className="py-2.5 px-4 text-slate-600 max-w-xs truncate">
+                    <td className="py-2.5 px-4 text-slate-700 max-w-xs truncate">
                       {detailParts.join(' · ')}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-medium text-slate-900 whitespace-nowrap">
                       {qtyPrefix}
                       {formatNumber(entry.quantity)} pcs
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono font-semibold text-slate-900 whitespace-nowrap">
-                      {entry.type === 'sale' ? formatPHP(entry.totalAmount) : '—'}
+                    <td className="py-2.5 px-4 text-right font-mono font-semibold whitespace-nowrap">
+                      {entry.type === 'sale' ? (
+                        <div>
+                          <span className="text-slate-900">{formatPHP(entry.totalAmount)}</span>
+                          {balanceDue > 0 && (
+                            <span className="block text-[11px] text-amber-700">
+                              Due {formatPHP(balanceDue)}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        '—'
+                      )}
                     </td>
                     <td className="py-2.5 px-5 text-right whitespace-nowrap">
                       {isConfirming ? (
