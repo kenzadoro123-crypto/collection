@@ -32,7 +32,7 @@ interface CustomersPayablesViewProps {
     source: 'sale' | 'manual',
     id: string,
     paymentAmount: number
-  ) => { newlySettledQty: number; customerName: string };
+  ) => { newlySettledQty: number; newlySettledAmount: number; customerName: string };
   onDeleteManualPayable: (id: string) => void;
   onShowQr: (amountDue?: number, customerName?: string) => void;
 }
@@ -203,22 +203,20 @@ export const CustomersPayablesView: React.FC<CustomersPayablesViewProps> = ({
       setPartialAmountStr('');
       if (result.newlySettledQty > 0) {
         setStatusNotice(
-          `Marked ${result.customerName || item.customerName} as paid — deducted ${formatNumber(result.newlySettledQty)} pcs from current inventory.`
+          `Marked ${result.customerName || item.customerName} as paid — added ${formatPHP(result.newlySettledAmount)} to sales and deducted ${formatNumber(result.newlySettledQty)} pcs from Current Inventory.`
         );
       } else {
         setStatusNotice(
-          `Recorded ${formatPHP(amount)} partial payment for ${item.customerName}. Inventory deducts once paid in full.`
+          `Recorded ${formatPHP(amount)} partial payment for ${item.customerName}. Sale and stock deduction apply once paid in full.`
         );
       }
-      setTimeout(() => setStatusNotice(''), 4500);
+      setTimeout(() => setStatusNotice(''), 5000);
     } catch (err) {
       setPayError(
         err instanceof Error ? err.message : 'Enter a valid payment amount.'
       );
     }
   }
-
-  const displayStock = Math.max(0, currentStock);
 
   return (
     <div className="space-y-6">
@@ -248,15 +246,15 @@ export const CustomersPayablesView: React.FC<CustomersPayablesViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500">Current Inventory</p>
           <p className="text-2xl font-bold font-mono text-slate-900 mt-1.5">
-            {formatNumber(displayStock)} pcs
+            {formatNumber(currentStock)} pcs
           </p>
           <p className="text-xs text-slate-600 mt-2">
-            {formatTrayBreakdown(displayStock)}
+            {formatTrayBreakdown(currentStock)}
             {pendingPayableQty > 0 && (
               <>
                 <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
                 <span className="font-mono text-amber-700">
-                  {formatNumber(Math.max(0, displayStock - pendingPayableQty))} free
+                  {formatNumber(currentStock - pendingPayableQty)} after payables
                 </span>
               </>
             )}

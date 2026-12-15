@@ -140,7 +140,6 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       : mode === 'sale' && paymentMethod === 'Credit' && payableCreated > 0
       ? currentStock
       : currentStock - rawNum;
-  const displayStock = Math.max(0, currentStock);
 
   function switchMode(nextMode: EntryType) {
     setMode(nextMode);
@@ -230,14 +229,14 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
               : 'Record Wastage / Adjustment'}
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            {totalProduced > 0 ? (
+            {totalProduced > 0 || currentStock !== 0 ? (
               <>
-                Ready stock:{' '}
+                Current inventory:{' '}
                 <span className="font-mono font-medium text-slate-800">
-                  {formatNumber(displayStock)} pcs
+                  {formatNumber(currentStock)} pcs
                 </span>
                 {' · '}
-                <span>{formatTrayBreakdown(displayStock)}</span>
+                <span>{formatTrayBreakdown(currentStock)}</span>
               </>
             ) : (
               <span>1 tray = 30 eggs · MariBank QR &amp; payables supported</span>
@@ -644,7 +643,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
               ? formatPHP(saleTotal)
               : mode === 'production' && productionScope === 'monthly'
               ? `${formatNumber(rawNum)} trays (${formatNumber(productionEggQty)} pcs)`
-              : `${formatNumber(Math.max(0, stockAfter))} pcs`}
+              : `${formatNumber(stockAfter)} pcs`}
           </span>
         </div>
 

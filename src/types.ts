@@ -43,6 +43,7 @@ export interface LedgerEntry {
   id: string;
   type: EntryType;
   dateKey: string; // YYYY-MM-DD
+  settledDateKey?: string; // YYYY-MM-DD when payable was paid in full
   quantity: number; // in individual eggs (1 tray = 30 eggs)
   traysCount?: number; // optional tray count when logged by trays
   isMonthlyBatch?: boolean; // true when logged as a monthly tray production total
@@ -60,6 +61,7 @@ export interface ManualPayable {
   id: string;
   customerName: string;
   dateKey: string;
+  settledDateKey?: string; // YYYY-MM-DD when payable was paid in full
   quantity: number; // eggs purchased on payable; deducted from inventory when marked paid
   totalAmount: number;
   paidAmount: number;

@@ -14,6 +14,8 @@ import {
   buildMonthlySummaries,
   deleteLedgerEntry,
   deleteManualPayable,
+  isEntrySettled,
+  isPayableSettled,
   loadLedgerSnapshot,
   recordLedgerEntry,
   RecordEntryInput,
@@ -118,6 +120,7 @@ export default function App() {
     setSnapshot(result.snapshot);
     return {
       newlySettledQty: result.newlySettledQty,
+      newlySettledAmount: result.newlySettledAmount,
       customerName: result.customerName,
     };
   }
@@ -207,9 +210,10 @@ export default function App() {
       Credit: { count: 0, qty: 0, amount: 0 },
     };
     for (const e of entries) {
-      if (e.type !== 'sale') continue;
-      if (selectedDate && e.dateKey !== selectedDate) continue;
-      if (!selectedDate && selectedMonth !== 'all' && !e.dateKey.startsWith(selectedMonth)) {
+      if (e.type !== 'sale' || !isEntrySettled(e)) continue;
+      const effectiveDate = e.settledDateKey || e.dateKey;
+      if (selectedDate && effectiveDate !== selectedDate) continue;
+      if (!selectedDate && selectedMonth !== 'all' && !effectiveDate.startsWith(selectedMonth)) {
         continue;
       }
       if (map[e.paymentMethod]) {
@@ -218,16 +222,25 @@ export default function App() {
         map[e.paymentMethod].amount += e.totalAmount;
       }
     }
+    for (const p of manualPayables) {
+      if (!isPayableSettled(p)) continue;
+      const effectiveDate = p.settledDateKey || p.dateKey;
+      if (selectedDate && effectiveDate !== selectedDate) continue;
+      if (!selectedDate && selectedMonth !== 'all' && !effectiveDate.startsWith(selectedMonth)) {
+        continue;
+      }
+      map.Credit.count += 1;
+      map.Credit.qty += p.quantity;
+      map.Credit.amount += p.totalAmount;
+    }
     return map;
-  }, [entries, selectedMonth, selectedDate]);
+  }, [entries, manualPayables, selectedMonth, selectedDate]);
 
   const openPayablesCount = useMemo(() => {
     const saleOpen = entries.filter(
-      (e) => e.type === 'sale' && e.totalAmount - e.paidAmount > 0.009
+      (e) => e.type === 'sale' && !isEntrySettled(e)
     ).length;
-    const manualOpen = manualPayables.filter(
-      (p) => p.totalAmount - p.paidAmount > 0.009
-    ).length;
+    const manualOpen = manualPayables.filter((p) => !isPayableSettled(p)).length;
     return saleOpen + manualOpen;
   }, [entries, manualPayables]);
 
@@ -240,7 +253,6 @@ export default function App() {
     totalPayables,
   } = businessState;
 
-  const displayStock = Math.max(0, currentStock);
   const periodTrays = (periodStats.produced / EGGS_PER_TRAY).toFixed(
     periodStats.produced % EGGS_PER_TRAY === 0 ? 0 : 1
   );
@@ -479,15 +491,37 @@ export default function App() {
 
           <div className="bg-white border border-slate-200 rounded-xl p-5">
             <p className="text-xs font-medium text-slate-500">
-              {formatMonthLabel(selectedMonth)} Sales
+              {formatMonthLabel(selectedMonth)} Paid Sales
             </p>
             <p className="text-2xl font-bold font-mono text-amber-700 mt-1.5">
               {formatPHP(periodStats.revenue)}
             </p>
             <p className="text-xs text-slate-600 mt-2">
-              <span className="font-mono">{formatNumber(periodStats.sold)}</span> pcs
+              <span className="font-mono">{formatNumber(periodStats.sold)}</span> pcs sold
               <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-              <span className="font-mono">{formatPHP(periodStats.collected)}</span> collected
+              <span className="font-mono">{periodTrays} trays boiled</span>
+            </p>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <p className="text-xs font-medium text-slate-500">Current Inventory</p>
+            <p
+              className={`text-2xl font-bold font-mono mt-1.5 ${
+                currentStock < 0 ? 'text-red-700' : 'text-slate-900'
+              }`}
+            >
+              {formatNumber(currentStock)} pcs
+            </p>
+            <p className="text-xs text-slate-600 mt-2">
+              <span>{formatTrayBreakdown(currentStock)}</span>
+              {pendingPayableQty > 0 && (
+                <>
+                  <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
+                  <span className="font-mono text-amber-700">
+                    {formatNumber(pendingPayableQty)} pending paid
+                  </span>
+                </>
+              )}
             </p>
           </div>
 
@@ -509,31 +543,6 @@ export default function App() {
               <span className="text-amber-700 font-medium">Manage</span>
             </p>
           </button>
-
-          <div className="bg-white border border-slate-200 rounded-xl p-5">
-            <p className="text-xs font-medium text-slate-500">
-              {formatMonthLabel(selectedMonth)} Production
-            </p>
-            <p className="text-2xl font-bold font-mono text-slate-900 mt-1.5">
-              {periodTrays} trays
-            </p>
-            <p className="text-xs text-slate-600 mt-2">
-              <span className="font-mono">{formatNumber(displayStock)}</span> pcs in stock
-              {pendingPayableQty > 0 ? (
-                <>
-                  <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                  <span className="font-mono text-amber-700">
-                    {formatNumber(pendingPayableQty)} pending paid
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-                  <span>{formatTrayBreakdown(displayStock)}</span>
-                </>
-              )}
-            </p>
-          </div>
         </div>
 
         {/* Tab Views */}
@@ -577,7 +586,7 @@ export default function App() {
                     {(['Cash', 'MariBank QR', 'GCash', 'Maya', 'Credit'] as const).map((method) => (
                       <div key={method}>
                         <p className="text-xs text-slate-500">
-                          {method === 'Credit' ? 'Payable' : method}
+                          {method === 'Credit' ? 'Paid Payables' : method}
                         </p>
                         <p className="text-base font-bold font-mono text-slate-900 mt-0.5">
                           {formatPHP(paymentTotals[method].amount)}

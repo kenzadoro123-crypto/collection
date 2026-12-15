@@ -226,14 +226,16 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-semibold whitespace-nowrap">
                       {entry.type === 'sale' ? (
-                        <div>
-                          <span className="text-slate-900">{formatPHP(entry.totalAmount)}</span>
-                          {balanceDue > 0 && (
+                        balanceDue > 0 ? (
+                          <div>
+                            <span className="text-slate-500">Not in sales yet</span>
                             <span className="block text-[11px] text-amber-700">
                               Due {formatPHP(balanceDue)}
                             </span>
-                          )}
-                        </div>
+                          </div>
+                        ) : (
+                          <span className="text-slate-900">{formatPHP(entry.totalAmount)}</span>
+                        )
                       ) : (
                         '—'
                       )}

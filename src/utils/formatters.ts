@@ -14,12 +14,14 @@ export function formatNumber(n: number): string {
 }
 
 export function formatTrayBreakdown(eggs: number): string {
-  if (eggs <= 0) return '0 trays';
-  const trays = Math.floor(eggs / EGGS_PER_TRAY);
-  const rem = eggs % EGGS_PER_TRAY;
-  if (trays === 0) return `${rem} pc${rem === 1 ? '' : 's'}`;
-  if (rem === 0) return `${trays} tray${trays === 1 ? '' : 's'}`;
-  return `${trays} tray${trays === 1 ? '' : 's'} + ${rem} pc${rem === 1 ? '' : 's'}`;
+  if (eggs === 0) return '0 trays';
+  const sign = eggs < 0 ? '-' : '';
+  const abs = Math.abs(eggs);
+  const trays = Math.floor(abs / EGGS_PER_TRAY);
+  const rem = abs % EGGS_PER_TRAY;
+  if (trays === 0) return `${sign}${rem} pc${rem === 1 ? '' : 's'}`;
+  if (rem === 0) return `${sign}${trays} tray${trays === 1 ? '' : 's'}`;
+  return `${sign}${trays} tray${trays === 1 ? '' : 's'} + ${rem} pc${rem === 1 ? '' : 's'}`;
 }
 
 export function getLocalDateKey(date: Date = new Date()): string {
