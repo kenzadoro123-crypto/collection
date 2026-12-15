@@ -7,13 +7,16 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { EGGS_PER_TRAY, LedgerSnapshot } from './types';
+import { EGGS_PER_TRAY, LedgerSnapshot, PaymentMethod } from './types';
 import {
   addManualPayable,
+  addPreOrder,
   buildDailySummaries,
   buildMonthlySummaries,
   deleteLedgerEntry,
   deleteManualPayable,
+  deletePreOrder,
+  fulfillPreOrder,
   isEntrySettled,
   isPayableSettled,
   loadLedgerSnapshot,
@@ -38,10 +41,11 @@ import { PerformanceChart } from './components/PerformanceChart';
 import { LedgerTable } from './components/LedgerTable';
 import { DailySummaryTable } from './components/DailySummaryTable';
 import { CustomersPayablesView } from './components/CustomersPayablesView';
+import { PreOrdersSection } from './components/PreOrdersSection';
 import { PaymentQrModal } from './components/PaymentQrModal';
 import { SettingsModal } from './components/SettingsModal';
 
-type NavTab = 'overview' | 'sales' | 'production' | 'payables' | 'ledger';
+type NavTab = 'overview' | 'sales' | 'preorders' | 'production' | 'payables' | 'ledger';
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<LedgerSnapshot>(() => loadLedgerSnapshot());
@@ -55,7 +59,7 @@ export default function App() {
     customerName?: string;
   }>({ open: false });
 
-  const { businessState, entries, manualPayables } = snapshot;
+  const { businessState, entries, manualPayables, preOrders } = snapshot;
 
   const dailySummaries = useMemo(
     () => buildDailySummaries(entries, manualPayables),
@@ -74,8 +78,11 @@ export default function App() {
     for (const p of manualPayables) {
       if (p.customerName) set.add(p.customerName);
     }
+    for (const o of preOrders) {
+      if (o.customerName) set.add(o.customerName);
+    }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [entries, manualPayables]);
+  }, [entries, manualPayables, preOrders]);
 
   function openQrModal(amountDue?: number, customerName?: string) {
     setQrModalState({ open: true, amountDue, customerName });
@@ -127,6 +134,26 @@ export default function App() {
 
   function handleDeleteManualPayable(id: string) {
     setSnapshot(deleteManualPayable(id));
+  }
+
+  function handleAddPreOrder(
+    customerName: string,
+    quantity: number,
+    pickupDateKey: string,
+    note?: string
+  ) {
+    setSnapshot(addPreOrder(customerName, quantity, pickupDateKey, note));
+  }
+
+  function handleFulfillPreOrder(
+    preOrderId: string,
+    paymentMethod: Exclude<PaymentMethod, 'N/A'>
+  ) {
+    setSnapshot(fulfillPreOrder(preOrderId, paymentMethod));
+  }
+
+  function handleDeletePreOrder(preOrderId: string) {
+    setSnapshot(deletePreOrder(preOrderId));
   }
 
   function handleUpdateSettings(unitPrice: number, lowStockThreshold: number) {
@@ -256,7 +283,8 @@ export default function App() {
   const periodTrays = (periodStats.produced / EGGS_PER_TRAY).toFixed(
     periodStats.produced % EGGS_PER_TRAY === 0 ? 0 : 1
   );
-  const isEmptyLedger = entries.length === 0 && manualPayables.length === 0;
+  const isEmptyLedger =
+    entries.length === 0 && manualPayables.length === 0 && preOrders.length === 0;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
@@ -296,7 +324,7 @@ export default function App() {
             {(
               [
                 { id: 'overview', label: 'Overview' },
-                { id: 'sales', label: 'Sales Input' },
+                { id: 'preorders', label: 'Pre-Orders' },
                 { id: 'production', label: 'Production' },
                 { id: 'payables', label: 'Payables' },
                 { id: 'ledger', label: 'Dates & Months' },
@@ -340,6 +368,7 @@ export default function App() {
             [
               { id: 'overview', label: 'Overview' },
               { id: 'sales', label: 'Sales' },
+              { id: 'preorders', label: 'Pre-Order' },
               { id: 'production', label: 'Trays' },
               { id: 'payables', label: 'Payables' },
               { id: 'ledger', label: 'Months' },
@@ -368,6 +397,8 @@ export default function App() {
                 ? 'Sales & Inventory Monitor'
                 : activeTab === 'sales'
                 ? 'Egg Sales Input'
+                : activeTab === 'preorders'
+                ? 'Next-Day Pre-Orders'
                 : activeTab === 'production'
                 ? 'Monthly Tray Production'
                 : activeTab === 'payables'
@@ -601,6 +632,18 @@ export default function App() {
               </div>
             </div>
 
+            <PreOrdersSection
+              compact
+              preOrders={preOrders}
+              unitPrice={unitPrice}
+              currentStock={currentStock}
+              knownCustomers={knownCustomers}
+              onAddPreOrder={handleAddPreOrder}
+              onFulfillPreOrder={handleFulfillPreOrder}
+              onDeletePreOrder={handleDeletePreOrder}
+              onOpenFullView={() => setActiveTab('preorders')}
+            />
+
             <LedgerTable
               entries={entries}
               selectedMonth={selectedMonth}
@@ -609,6 +652,18 @@ export default function App() {
               onDeleteEntry={handleDeleteEntry}
             />
           </>
+        )}
+
+        {activeTab === 'preorders' && (
+          <PreOrdersSection
+            preOrders={preOrders}
+            unitPrice={unitPrice}
+            currentStock={currentStock}
+            knownCustomers={knownCustomers}
+            onAddPreOrder={handleAddPreOrder}
+            onFulfillPreOrder={handleFulfillPreOrder}
+            onDeletePreOrder={handleDeletePreOrder}
+          />
         )}
 
         {activeTab === 'sales' && (

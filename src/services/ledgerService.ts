@@ -12,6 +12,7 @@ import {
   MAX_NOTE_LENGTH,
   MonthlySummary,
   PaymentMethod,
+  PreOrder,
   WastageReason,
 } from '../types';
 import { getLocalDateKey, shiftDateKey } from '../utils/formatters';
@@ -122,16 +123,34 @@ function normalizeManualPayable(raw: Partial<ManualPayable>): ManualPayable {
   };
 }
 
-/**
- * Strictly synchronized payable + inventory + sales rules:
- * - Production adds to currentStock.
- * - Wastage deducts from currentStock.
- * - Paid sales (Cash/QR/GCash/Maya or fully paid Credit/ManualPayable):
- *   add to totalRevenue, totalSold, and deduct quantity from currentStock.
- * - Unpaid payables (Credit/ManualPayable where paidAmount < totalAmount):
- *   do NOT add to totalRevenue or totalSold, and do NOT deduct from currentStock
- *   until the customer pays and the payable is marked as paid.
- */
+function normalizePreOrder(raw: Partial<PreOrder>): PreOrder {
+  const qty = Math.max(1, Math.floor(Number(raw.quantity) || 1));
+  const unitPrice =
+    typeof raw.unitPrice === 'number' && raw.unitPrice >= 1
+      ? raw.unitPrice
+      : DEFAULT_UNIT_PRICE;
+  return {
+    id: raw.id || createId(),
+    customerName: typeof raw.customerName === 'string' ? raw.customerName : 'Unnamed Customer',
+    quantity: qty,
+    pickupDateKey:
+      typeof raw.pickupDateKey === 'string'
+        ? raw.pickupDateKey
+        : shiftDateKey(getLocalDateKey(), 1),
+    unitPrice,
+    totalAmount:
+      typeof raw.totalAmount === 'number'
+        ? raw.totalAmount
+        : roundMoney(qty * unitPrice),
+    status:
+      raw.status === 'fulfilled' || raw.status === 'cancelled'
+        ? raw.status
+        : 'pending',
+    note: typeof raw.note === 'string' ? raw.note : '',
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
+  };
+}
+
 function recomputeBusinessState(
   entries: LedgerEntry[],
   manualPayables: ManualPayable[],
@@ -210,6 +229,7 @@ function defaultSnapshot(): LedgerSnapshot {
     },
     entries: [],
     manualPayables: [],
+    preOrders: [],
   };
 }
 
@@ -222,6 +242,8 @@ export function loadLedgerSnapshot(): LedgerSnapshot {
     const entries = rawEntries.map((e) => normalizeEntry(e));
     const rawPayables = Array.isArray(parsed.manualPayables) ? parsed.manualPayables : [];
     const manualPayables = rawPayables.map((p) => normalizeManualPayable(p));
+    const rawPreOrders = Array.isArray(parsed.preOrders) ? parsed.preOrders : [];
+    const preOrders = rawPreOrders.map((po) => normalizePreOrder(po));
     const unitPrice =
       typeof parsed.businessState?.unitPrice === 'number' &&
       parsed.businessState.unitPrice >= 1
@@ -245,6 +267,12 @@ export function loadLedgerSnapshot(): LedgerSnapshot {
       return b.createdAt - a.createdAt;
     });
 
+    preOrders.sort((a, b) => {
+      const dateCmp = a.pickupDateKey.localeCompare(b.pickupDateKey);
+      if (dateCmp !== 0) return dateCmp;
+      return b.createdAt - a.createdAt;
+    });
+
     return {
       businessState: recomputeBusinessState(
         entries,
@@ -254,6 +282,7 @@ export function loadLedgerSnapshot(): LedgerSnapshot {
       ),
       entries,
       manualPayables,
+      preOrders,
     };
   } catch {
     return defaultSnapshot();
@@ -457,6 +486,7 @@ export function recordLedgerEntry(input: RecordEntryInput): LedgerSnapshot {
     businessState: nextState,
     entries: nextEntries,
     manualPayables: current.manualPayables,
+    preOrders: current.preOrders,
   });
 }
 
@@ -533,6 +563,7 @@ export function setMonthlyTrayProduction(
     businessState: nextState,
     entries: nextEntries,
     manualPayables: current.manualPayables,
+    preOrders: current.preOrders,
   });
 }
 
@@ -588,6 +619,7 @@ export function addManualPayable(
     businessState: nextState,
     entries: current.entries,
     manualPayables: nextManualPayables,
+    preOrders: current.preOrders,
   });
 }
 
@@ -663,9 +695,96 @@ export function recordPayablePayment(
     businessState: nextState,
     entries: nextEntries,
     manualPayables: nextManualPayables,
+    preOrders: current.preOrders,
   });
 
   return { snapshot, newlySettledQty, newlySettledAmount, customerName };
+}
+
+export function addPreOrder(
+  customerName: string,
+  quantity: number,
+  pickupDateKey: string,
+  note?: string
+): LedgerSnapshot {
+  const cleanName = sanitizeCustomerName(customerName);
+  if (!cleanName) {
+    throw new BusinessRuleError('Please enter the customer name for the pre-order.');
+  }
+  const cleanQty = Math.floor(quantity);
+  if (!Number.isInteger(cleanQty) || cleanQty < 1 || cleanQty > 100000) {
+    throw new BusinessRuleError('Pre-order quantity must be at least 1 egg.');
+  }
+  if (!DATE_KEY_REGEX.test(pickupDateKey)) {
+    throw new BusinessRuleError('Please select a valid pickup date.');
+  }
+
+  const current = loadLedgerSnapshot();
+  const unitPrice = current.businessState.unitPrice;
+  const newOrder: PreOrder = {
+    id: createId(),
+    customerName: cleanName,
+    quantity: cleanQty,
+    pickupDateKey,
+    unitPrice,
+    totalAmount: roundMoney(cleanQty * unitPrice),
+    status: 'pending',
+    note: sanitizeNote(note),
+    createdAt: Date.now(),
+  };
+
+  const nextPreOrders = [newOrder, ...current.preOrders].sort((a, b) => {
+    const dateCmp = a.pickupDateKey.localeCompare(b.pickupDateKey);
+    if (dateCmp !== 0) return dateCmp;
+    return b.createdAt - a.createdAt;
+  });
+
+  return saveLedgerSnapshot({
+    ...current,
+    preOrders: nextPreOrders,
+  });
+}
+
+export function fulfillPreOrder(
+  preOrderId: string,
+  paymentMethod: Exclude<PaymentMethod, 'N/A'>
+): LedgerSnapshot {
+  const current = loadLedgerSnapshot();
+  const target = current.preOrders.find((p) => p.id === preOrderId);
+  if (!target || target.status !== 'pending') {
+    return current;
+  }
+
+  const saleDateKey = getLocalDateKey();
+  const updatedSnapshot = recordLedgerEntry({
+    type: 'sale',
+    dateKey: saleDateKey,
+    quantity: target.quantity,
+    unitPrice: target.unitPrice,
+    paidAmount: paymentMethod === 'Credit' ? 0 : target.totalAmount,
+    paymentMethod,
+    customerName: target.customerName,
+    note: target.note
+      ? `Pre-order (${target.pickupDateKey}) · ${target.note}`
+      : `Pre-order (${target.pickupDateKey})`,
+  });
+
+  const nextPreOrders = updatedSnapshot.preOrders.map((p) =>
+    p.id === preOrderId ? { ...p, status: 'fulfilled' as const } : p
+  );
+
+  return saveLedgerSnapshot({
+    ...updatedSnapshot,
+    preOrders: nextPreOrders,
+  });
+}
+
+export function deletePreOrder(preOrderId: string): LedgerSnapshot {
+  const current = loadLedgerSnapshot();
+  return saveLedgerSnapshot({
+    ...current,
+    preOrders: current.preOrders.filter((p) => p.id !== preOrderId),
+  });
 }
 
 export function deleteManualPayable(id: string): LedgerSnapshot {
@@ -682,6 +801,7 @@ export function deleteManualPayable(id: string): LedgerSnapshot {
     businessState: nextState,
     entries: current.entries,
     manualPayables: nextManualPayables,
+    preOrders: current.preOrders,
   });
 }
 
@@ -699,6 +819,7 @@ export function deleteLedgerEntry(entryId: string): LedgerSnapshot {
     businessState: nextState,
     entries: nextEntries,
     manualPayables: current.manualPayables,
+    preOrders: current.preOrders,
   });
 }
 
@@ -734,11 +855,13 @@ export function updateBusinessSettings(
     businessState: nextState,
     entries: current.entries,
     manualPayables: current.manualPayables,
+    preOrders: current.preOrders,
   });
 }
 
 export function seedSampleLedger(): LedgerSnapshot {
   const today = getLocalDateKey();
+  const tomorrow = shiftDateKey(today, 1);
   const yesterday = shiftDateKey(today, -1);
   const twoDaysAgo = shiftDateKey(today, -2);
   const now = Date.now();
@@ -806,6 +929,31 @@ export function seedSampleLedger(): LedgerSnapshot {
     },
   ];
 
+  const preOrders: PreOrder[] = [
+    {
+      id: createId(),
+      customerName: 'Aling Nena Store',
+      quantity: 30,
+      pickupDateKey: tomorrow,
+      unitPrice: DEFAULT_UNIT_PRICE,
+      totalAmount: 450,
+      status: 'pending',
+      note: '7:00 AM morning pickup',
+      createdAt: now,
+    },
+    {
+      id: createId(),
+      customerName: 'Kuya Ben',
+      quantity: 15,
+      pickupDateKey: tomorrow,
+      unitPrice: DEFAULT_UNIT_PRICE,
+      totalAmount: 225,
+      status: 'pending',
+      note: 'Half tray',
+      createdAt: now - 500,
+    },
+  ];
+
   const current = loadLedgerSnapshot();
   const nextState = recomputeBusinessState(
     entries,
@@ -818,5 +966,6 @@ export function seedSampleLedger(): LedgerSnapshot {
     businessState: nextState,
     entries,
     manualPayables: [],
+    preOrders,
   });
 }

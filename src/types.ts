@@ -1,6 +1,7 @@
 export type EntryType = 'production' | 'sale' | 'wastage';
 export type PaymentMethod = 'Cash' | 'MariBank QR' | 'GCash' | 'Maya' | 'Credit' | 'N/A';
 export type WastageReason = 'None' | 'Cracked' | 'Spoiled' | 'Personal' | 'Other';
+export type PreOrderStatus = 'pending' | 'fulfilled' | 'cancelled';
 
 export interface BusinessState {
   unitPrice: number;
@@ -69,10 +70,23 @@ export interface ManualPayable {
   createdAt: number;
 }
 
+export interface PreOrder {
+  id: string;
+  customerName: string;
+  quantity: number;
+  pickupDateKey: string; // YYYY-MM-DD (defaults to next day)
+  unitPrice: number;
+  totalAmount: number;
+  status: PreOrderStatus;
+  note: string;
+  createdAt: number;
+}
+
 export interface LedgerSnapshot {
   businessState: BusinessState;
   entries: LedgerEntry[];
   manualPayables: ManualPayable[];
+  preOrders: PreOrder[];
 }
 
 export const DEFAULT_UNIT_PRICE = 15;

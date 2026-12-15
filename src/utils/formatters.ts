@@ -66,7 +66,9 @@ export function formatMonthLabel(monthKey: string): string {
 export function formatDateLabel(dateKey: string): string {
   const today = getLocalDateKey();
   const yesterday = shiftDateKey(today, -1);
+  const tomorrow = shiftDateKey(today, 1);
   if (dateKey === today) return 'Today';
+  if (dateKey === tomorrow) return 'Tomorrow';
   if (dateKey === yesterday) return 'Yesterday';
   const [y, m, d] = dateKey.split('-').map(Number);
   const dt = new Date(y, m - 1, d);
