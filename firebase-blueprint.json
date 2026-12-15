@@ -1,0 +1,202 @@
+{
+  "entities": {
+    "BusinessState": {
+      "title": "BusinessState",
+      "description": "Aggregate stock, pricing, and lifetime production/sales totals for the hard-boiled egg business.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the business owner."
+        },
+        "unitPrice": {
+          "type": "number",
+          "description": "Selling price per hard-boiled egg in PHP (default 15)."
+        },
+        "lowStockThreshold": {
+          "type": "number",
+          "description": "Ready egg stock threshold that triggers a low stock alert."
+        },
+        "currentStock": {
+          "type": "number",
+          "description": "Current number of boiled eggs ready to sell."
+        },
+        "totalProduced": {
+          "type": "number",
+          "description": "Cumulative boiled eggs produced."
+        },
+        "totalSold": {
+          "type": "number",
+          "description": "Cumulative boiled eggs sold."
+        },
+        "totalWastage": {
+          "type": "number",
+          "description": "Cumulative boiled eggs lost to cracks, spoilage, or personal use."
+        },
+        "totalRevenue": {
+          "type": "number",
+          "description": "Cumulative revenue earned in PHP."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "unitPrice",
+        "lowStockThreshold",
+        "currentStock",
+        "totalProduced",
+        "totalSold",
+        "totalWastage",
+        "totalRevenue",
+        "updatedAt"
+      ]
+    },
+    "DailySummary": {
+      "title": "DailySummary",
+      "description": "Daily rollup of production, sales, wastage, and revenue keyed by YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the business owner."
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Calendar date in YYYY-MM-DD format."
+        },
+        "producedQty": {
+          "type": "number",
+          "description": "Eggs boiled on this date."
+        },
+        "soldQty": {
+          "type": "number",
+          "description": "Eggs sold on this date."
+        },
+        "wastageQty": {
+          "type": "number",
+          "description": "Eggs marked as wastage on this date."
+        },
+        "revenue": {
+          "type": "number",
+          "description": "Gross revenue in PHP on this date."
+        },
+        "salesCount": {
+          "type": "number",
+          "description": "Number of individual sale transactions on this date."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last rollup update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "dateKey",
+        "producedQty",
+        "soldQty",
+        "wastageQty",
+        "revenue",
+        "salesCount",
+        "updatedAt"
+      ]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Immutable individual record of a production batch, sale transaction, or wastage adjustment.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the business owner."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["production", "sale", "wastage"],
+          "description": "Category of inventory movement."
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Calendar date in YYYY-MM-DD format."
+        },
+        "quantity": {
+          "type": "number",
+          "description": "Whole number of eggs for this movement."
+        },
+        "unitPrice": {
+          "type": "number",
+          "description": "Price per egg in PHP (15 for standard sales, 0 for production/wastage)."
+        },
+        "totalAmount": {
+          "type": "number",
+          "description": "Total revenue in PHP for sales (quantity * unitPrice), 0 otherwise."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["Cash", "GCash", "Maya", "Credit", "N/A"],
+          "description": "Payment channel for sale entries."
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["None", "Cracked", "Spoiled", "Personal", "Other"],
+          "description": "Reason code for wastage entries."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional short note (max 160 characters)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the entry was logged."
+        }
+      },
+      "required": [
+        "ownerId",
+        "type",
+        "dateKey",
+        "quantity",
+        "unitPrice",
+        "totalAmount",
+        "paymentMethod",
+        "reason",
+        "note",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/business/{docId}": {
+      "schema": { "$ref": "#/entities/BusinessState" },
+      "description": "Stores the singleton business state document ('state') for a user."
+    },
+    "/users/{userId}/dailySummaries/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailySummary" },
+      "description": "Daily aggregated production, sales, wastage, and revenue documents keyed by YYYY-MM-DD."
+    },
+    "/users/{userId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "Append-only ledger of production batches, egg sales, and wastage adjustments."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Shell & Ledger — Egg Sales & Inventory Monitor",
+  "description": "Track daily hard-boiled egg production, ready-to-sell tray and piece inventory, wastage, and PHP revenue at 15 pesos per egg.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

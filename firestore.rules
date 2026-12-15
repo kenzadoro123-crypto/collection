@@ -1,0 +1,272 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    // Validation Blueprint: BusinessState
+    function isValidBusinessState(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'unitPrice',
+          'lowStockThreshold',
+          'currentStock',
+          'totalProduced',
+          'totalSold',
+          'totalWastage',
+          'totalRevenue',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'unitPrice',
+          'lowStockThreshold',
+          'currentStock',
+          'totalProduced',
+          'totalSold',
+          'totalWastage',
+          'totalRevenue',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId == userId
+        && data.unitPrice is number
+        && data.unitPrice >= 1
+        && data.unitPrice <= 10000
+        && data.lowStockThreshold is int
+        && data.lowStockThreshold >= 0
+        && data.lowStockThreshold <= 100000
+        && data.currentStock is int
+        && data.currentStock >= 0
+        && data.currentStock <= 1000000
+        && data.totalProduced is int
+        && data.totalProduced >= 0
+        && data.totalProduced <= 10000000
+        && data.totalSold is int
+        && data.totalSold >= 0
+        && data.totalSold <= 10000000
+        && data.totalWastage is int
+        && data.totalWastage >= 0
+        && data.totalWastage <= 10000000
+        && data.totalRevenue is number
+        && data.totalRevenue >= 0
+        && data.totalRevenue <= 100000000
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: DailySummary
+    function isValidDailySummary(data, userId, dateKey) {
+      return data.keys().hasAll([
+          'ownerId',
+          'dateKey',
+          'producedQty',
+          'soldQty',
+          'wastageQty',
+          'revenue',
+          'salesCount',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'dateKey',
+          'producedQty',
+          'soldQty',
+          'wastageQty',
+          'revenue',
+          'salesCount',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId == userId
+        && data.dateKey is string
+        && data.dateKey.size() == 10
+        && data.dateKey == dateKey
+        && data.producedQty is int
+        && data.producedQty >= 0
+        && data.producedQty <= 1000000
+        && data.soldQty is int
+        && data.soldQty >= 0
+        && data.soldQty <= 1000000
+        && data.wastageQty is int
+        && data.wastageQty >= 0
+        && data.wastageQty <= 1000000
+        && data.revenue is number
+        && data.revenue >= 0
+        && data.revenue <= 100000000
+        && data.salesCount is int
+        && data.salesCount >= 0
+        && data.salesCount <= 1000000
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: LedgerEntry
+    function isValidLedgerEntry(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'type',
+          'dateKey',
+          'quantity',
+          'unitPrice',
+          'totalAmount',
+          'paymentMethod',
+          'reason',
+          'note',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'type',
+          'dateKey',
+          'quantity',
+          'unitPrice',
+          'totalAmount',
+          'paymentMethod',
+          'reason',
+          'note',
+          'createdAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() <= 128
+        && data.ownerId == userId
+        && data.type is string
+        && data.type in ['production', 'sale', 'wastage']
+        && data.dateKey is string
+        && data.dateKey.size() == 10
+        && isValidDateKey(data.dateKey)
+        && data.quantity is int
+        && data.quantity >= 1
+        && data.quantity <= 100000
+        && data.unitPrice is number
+        && data.unitPrice >= 0
+        && data.unitPrice <= 10000
+        && data.totalAmount is number
+        && data.totalAmount >= 0
+        && data.totalAmount <= 100000000
+        && data.paymentMethod is string
+        && data.paymentMethod in ['Cash', 'GCash', 'Maya', 'Credit', 'N/A']
+        && data.reason is string
+        && data.reason in ['None', 'Cracked', 'Spoiled', 'Personal', 'Other']
+        && data.note is string
+        && data.note.size() <= 160
+        && data.createdAt is timestamp
+        && (
+          (data.type == 'sale'
+            && data.unitPrice >= 1
+            && math.abs(data.totalAmount - (data.quantity * data.unitPrice)) < 0.01
+            && data.paymentMethod in ['Cash', 'GCash', 'Maya', 'Credit']
+            && data.reason == 'None')
+          ||
+          (data.type == 'production'
+            && data.unitPrice == 0
+            && data.totalAmount == 0
+            && data.paymentMethod == 'N/A'
+            && data.reason == 'None')
+          ||
+          (data.type == 'wastage'
+            && data.unitPrice == 0
+            && data.totalAmount == 0
+            && data.paymentMethod == 'N/A'
+            && data.reason in ['Cracked', 'Spoiled', 'Personal', 'Other'])
+        );
+    }
+
+    match /users/{userId}/business/{docId} {
+      allow get: if isOwner(userId) && isValidId(userId) && docId == 'state';
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && docId == 'state'
+        && isValidBusinessState(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && docId == 'state'
+        && isValidBusinessState(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'unitPrice',
+          'lowStockThreshold',
+          'currentStock',
+          'totalProduced',
+          'totalSold',
+          'totalWastage',
+          'totalRevenue',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /users/{userId}/dailySummaries/{dateKey} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidDateKey(dateKey);
+      allow list: if isOwner(userId) && isValidId(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidDateKey(dateKey)
+        && isValidDailySummary(incoming(), userId, dateKey)
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidDateKey(dateKey)
+        && isValidDailySummary(incoming(), userId, dateKey)
+        && incoming().ownerId == existing().ownerId
+        && incoming().dateKey == existing().dateKey
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'producedQty',
+          'soldQty',
+          'wastageQty',
+          'revenue',
+          'salesCount',
+          'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidDateKey(dateKey);
+    }
+
+    match /users/{userId}/entries/{entryId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
+      allow list: if isOwner(userId) && isValidId(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidId(entryId)
+        && isValidLedgerEntry(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(entryId);
+    }
+  }
+}
