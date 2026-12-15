@@ -14,6 +14,11 @@ export interface BusinessState {
   totalRevenue: number;
   totalCollected: number;
   totalPayables: number;
+  totalProductionCost: number;
+  costedTraysCount: number;
+  avgCostPerTray: number;
+  avgProfitPerTray: number;
+  netProfit: number;
   updatedAt: number;
 }
 
@@ -25,6 +30,7 @@ export interface DailySummary {
   wastageQty: number;
   revenue: number;
   collected: number;
+  productionCost: number;
   salesCount: number;
   updatedAt: number;
 }
@@ -36,6 +42,7 @@ export interface MonthlySummary {
   wastageQty: number;
   revenue: number;
   collected: number;
+  productionCost: number;
   salesCount: number;
   activeDays: number;
 }
@@ -47,6 +54,8 @@ export interface LedgerEntry {
   settledDateKey?: string; // YYYY-MM-DD when payable was paid in full
   quantity: number; // in individual eggs (1 tray = 30 eggs)
   traysCount?: number; // optional tray count when logged by trays
+  trayCost?: number; // cost price per 1 tray (30 eggs)
+  totalCost?: number; // total batch cost = (quantity / 30) * trayCost
   isMonthlyBatch?: boolean; // true when logged as a monthly tray production total
   unitPrice: number;
   totalAmount: number;

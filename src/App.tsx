@@ -26,6 +26,7 @@ import {
   seedSampleLedger,
   setMonthlyTrayProduction,
   updateBusinessSettings,
+  updateProductionTrayCost,
 } from './services/ledgerService';
 import {
   formatDateLabel,
@@ -42,6 +43,7 @@ import { LedgerTable } from './components/LedgerTable';
 import { DailySummaryTable } from './components/DailySummaryTable';
 import { CustomersPayablesView } from './components/CustomersPayablesView';
 import { PreOrdersSection } from './components/PreOrdersSection';
+import { TrayProfitPanel } from './components/TrayProfitPanel';
 import { PaymentQrModal } from './components/PaymentQrModal';
 import { SettingsModal } from './components/SettingsModal';
 
@@ -96,12 +98,21 @@ export default function App() {
     }
   }
 
-  function handleSetMonthlyTrays(monthKey: string, trays: number, note?: string) {
-    const next = setMonthlyTrayProduction(monthKey, trays, note);
+  function handleSetMonthlyTrays(
+    monthKey: string,
+    trays: number,
+    note?: string,
+    trayCost?: number
+  ) {
+    const next = setMonthlyTrayProduction(monthKey, trays, note, trayCost);
     setSnapshot(next);
     if (selectedMonth !== 'all' && selectedMonth !== monthKey) {
       setSelectedMonth(monthKey);
     }
+  }
+
+  function handleUpdateTrayCost(entryId: string, trayCost: number) {
+    setSnapshot(updateProductionTrayCost(entryId, trayCost));
   }
 
   function handleDeleteEntry(entryId: string) {
@@ -278,6 +289,8 @@ export default function App() {
     pendingPayableQty,
     totalProduced,
     totalPayables,
+    avgProfitPerTray,
+    costedTraysCount,
   } = businessState;
 
   const periodTrays = (periodStats.produced / EGGS_PER_TRAY).toFixed(
@@ -530,7 +543,13 @@ export default function App() {
             <p className="text-xs text-slate-600 mt-2">
               <span className="font-mono">{formatNumber(periodStats.sold)}</span> pcs sold
               <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-              <span className="font-mono">{periodTrays} trays boiled</span>
+              {costedTraysCount > 0 ? (
+                <span className="font-mono text-emerald-700 font-medium">
+                  {formatPHP(avgProfitPerTray)}/tray profit
+                </span>
+              ) : (
+                <span className="font-mono">{periodTrays} trays boiled</span>
+              )}
             </p>
           </div>
 
@@ -632,6 +651,16 @@ export default function App() {
               </div>
             </div>
 
+            <TrayProfitPanel
+              compact
+              entries={entries}
+              unitPrice={unitPrice}
+              selectedMonth={selectedMonth}
+              selectedDate={selectedDate}
+              onUpdateTrayCost={handleUpdateTrayCost}
+              onOpenProductionTab={() => setActiveTab('production')}
+            />
+
             <PreOrdersSection
               compact
               preOrders={preOrders}
@@ -713,7 +742,14 @@ export default function App() {
                 onShowQr={openQrModal}
               />
             </div>
-            <div className="lg:col-span-7">
+            <div className="lg:col-span-7 space-y-6">
+              <TrayProfitPanel
+                entries={entries}
+                unitPrice={unitPrice}
+                selectedMonth={selectedMonth}
+                selectedDate={selectedDate}
+                onUpdateTrayCost={handleUpdateTrayCost}
+              />
               <LedgerTable
                 entries={entries}
                 fixedFilter="production"

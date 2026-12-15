@@ -187,6 +187,9 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                 } else {
                   detailParts.push('Boiled batch');
                 }
+                if (entry.type === 'production' && entry.trayCost && entry.trayCost > 0) {
+                  detailParts.push(`${formatPHP(entry.trayCost)}/tray`);
+                }
                 if (entry.note) detailParts.push(entry.note);
 
                 return (
@@ -236,6 +239,13 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                         ) : (
                           <span className="text-slate-900">{formatPHP(entry.totalAmount)}</span>
                         )
+                      ) : entry.type === 'production' && entry.totalCost && entry.totalCost > 0 ? (
+                        <div>
+                          <span className="text-slate-700">{formatPHP(entry.totalCost)}</span>
+                          <span className="block text-[10px] font-sans text-slate-400">
+                            Tray cost
+                          </span>
+                        </div>
                       ) : (
                         '—'
                       )}

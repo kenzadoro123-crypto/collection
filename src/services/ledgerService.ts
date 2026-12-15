@@ -33,6 +33,7 @@ export interface RecordEntryInput {
   dateKey: string;
   quantity: number;
   traysCount?: number;
+  trayCost?: number;
   isMonthlyBatch?: boolean;
   unitPrice?: number;
   paidAmount?: number;
@@ -86,13 +87,27 @@ function normalizeEntry(raw: Partial<LedgerEntry>): LedgerEntry {
         : totalAmount
       : 0;
 
+  const qty = Math.max(1, Math.floor(Number(raw.quantity) || 1));
+  const trayCost =
+    type === 'production' && typeof raw.trayCost === 'number' && raw.trayCost > 0
+      ? roundMoney(raw.trayCost)
+      : undefined;
+  const totalCost =
+    type === 'production' && trayCost !== undefined
+      ? typeof raw.totalCost === 'number' && raw.totalCost > 0
+        ? roundMoney(raw.totalCost)
+        : roundMoney((qty / EGGS_PER_TRAY) * trayCost)
+      : undefined;
+
   return {
     id: raw.id || createId(),
     type,
     dateKey: raw.dateKey || getLocalDateKey(),
     settledDateKey: typeof raw.settledDateKey === 'string' ? raw.settledDateKey : undefined,
-    quantity: Math.max(1, Math.floor(Number(raw.quantity) || 1)),
+    quantity: qty,
     traysCount: typeof raw.traysCount === 'number' ? raw.traysCount : undefined,
+    trayCost,
+    totalCost,
     isMonthlyBatch: Boolean(raw.isMonthlyBatch),
     unitPrice: typeof raw.unitPrice === 'number' ? raw.unitPrice : 0,
     totalAmount,
@@ -164,10 +179,21 @@ function recomputeBusinessState(
   let totalCollected = 0;
   let totalPayables = 0;
   let pendingPayableQty = 0;
+  let totalProductionCost = 0;
+  let costedTraysCount = 0;
 
   for (const entry of entries) {
     if (entry.type === 'production') {
       totalProduced += entry.quantity;
+      if (entry.trayCost && entry.trayCost > 0) {
+        const trays = entry.quantity / EGGS_PER_TRAY;
+        const batchCost =
+          entry.totalCost && entry.totalCost > 0
+            ? entry.totalCost
+            : roundMoney(trays * entry.trayCost);
+        totalProductionCost = roundMoney(totalProductionCost + batchCost);
+        costedTraysCount += trays;
+      }
     } else if (entry.type === 'sale') {
       const due = Math.max(0, roundMoney(entry.totalAmount - entry.paidAmount));
       if (isEntrySettled(entry)) {
@@ -197,6 +223,19 @@ function recomputeBusinessState(
     }
   }
 
+  const avgCostPerTray =
+    costedTraysCount > 0 ? roundMoney(totalProductionCost / costedTraysCount) : 0;
+  const avgProfitPerTray =
+    costedTraysCount > 0
+      ? roundMoney(unitPrice * EGGS_PER_TRAY - avgCostPerTray)
+      : 0;
+  const estimatedCostOfSold =
+    costedTraysCount > 0
+      ? roundMoney((totalSold / EGGS_PER_TRAY) * avgCostPerTray)
+      : 0;
+  const netProfit =
+    costedTraysCount > 0 ? roundMoney(totalRevenue - estimatedCostOfSold) : 0;
+
   return {
     unitPrice,
     lowStockThreshold,
@@ -208,6 +247,11 @@ function recomputeBusinessState(
     totalRevenue,
     totalCollected,
     totalPayables,
+    totalProductionCost,
+    costedTraysCount: Math.round(costedTraysCount * 100) / 100,
+    avgCostPerTray,
+    avgProfitPerTray,
+    netProfit,
     updatedAt: Date.now(),
   };
 }
@@ -225,6 +269,11 @@ function defaultSnapshot(): LedgerSnapshot {
       totalRevenue: 0,
       totalCollected: 0,
       totalPayables: 0,
+      totalProductionCost: 0,
+      costedTraysCount: 0,
+      avgCostPerTray: 0,
+      avgProfitPerTray: 0,
+      netProfit: 0,
       updatedAt: Date.now(),
     },
     entries: [],
@@ -311,6 +360,7 @@ export function buildDailySummaries(
         wastageQty: 0,
         revenue: 0,
         collected: 0,
+        productionCost: 0,
         salesCount: 0,
         updatedAt: createdAt,
       };
@@ -324,6 +374,13 @@ export function buildDailySummaries(
     if (entry.type === 'production') {
       const day = ensureDay(entry.dateKey, entry.createdAt);
       day.producedQty += entry.quantity;
+      if (entry.totalCost && entry.totalCost > 0) {
+        day.productionCost = roundMoney(day.productionCost + entry.totalCost);
+      } else if (entry.trayCost && entry.trayCost > 0) {
+        day.productionCost = roundMoney(
+          day.productionCost + (entry.quantity / EGGS_PER_TRAY) * entry.trayCost
+        );
+      }
     } else if (entry.type === 'sale') {
       if (isEntrySettled(entry)) {
         const effectiveDate = entry.settledDateKey || entry.dateKey;
@@ -369,6 +426,7 @@ export function buildMonthlySummaries(dailySummaries: DailySummary[]): MonthlySu
         wastageQty: 0,
         revenue: 0,
         collected: 0,
+        productionCost: 0,
         salesCount: 0,
         activeDays: 0,
       };
@@ -379,6 +437,7 @@ export function buildMonthlySummaries(dailySummaries: DailySummary[]): MonthlySu
     month.wastageQty += day.wastageQty;
     month.revenue = roundMoney(month.revenue + day.revenue);
     month.collected = roundMoney(month.collected + day.collected);
+    month.productionCost = roundMoney(month.productionCost + day.productionCost);
     month.salesCount += day.salesCount;
     month.activeDays += 1;
   }
@@ -410,7 +469,17 @@ export function recordLedgerEntry(input: RecordEntryInput): LedgerSnapshot {
   let reason: WastageReason = 'None';
   let settledDateKey: string | undefined;
 
-  if (input.type === 'sale') {
+  let trayCost: number | undefined;
+  let totalCost: number | undefined;
+
+  if (input.type === 'production' && input.trayCost !== undefined && input.trayCost > 0) {
+    const cleanCost = roundMoney(input.trayCost);
+    if (!Number.isFinite(cleanCost) || cleanCost < 1 || cleanCost > 100000) {
+      throw new BusinessRuleError('Price per tray must be between ₱1 and ₱100,000.');
+    }
+    trayCost = cleanCost;
+    totalCost = roundMoney((quantity / EGGS_PER_TRAY) * cleanCost);
+  } else if (input.type === 'sale') {
     const effectivePrice =
       input.unitPrice !== undefined &&
       Number.isFinite(input.unitPrice) &&
@@ -458,6 +527,8 @@ export function recordLedgerEntry(input: RecordEntryInput): LedgerSnapshot {
     settledDateKey,
     quantity,
     traysCount: input.traysCount,
+    trayCost,
+    totalCost,
     isMonthlyBatch: input.isMonthlyBatch,
     unitPrice,
     totalAmount,
@@ -493,7 +564,8 @@ export function recordLedgerEntry(input: RecordEntryInput): LedgerSnapshot {
 export function setMonthlyTrayProduction(
   monthKey: string,
   trays: number,
-  note?: string
+  note?: string,
+  trayCost?: number
 ): LedgerSnapshot {
   if (!MONTH_KEY_REGEX.test(monthKey)) {
     throw new BusinessRuleError('Please select a valid month (YYYY-MM).');
@@ -501,6 +573,17 @@ export function setMonthlyTrayProduction(
   const cleanTrays = Math.floor(trays);
   if (!Number.isInteger(cleanTrays) || cleanTrays < 1 || cleanTrays > 5000) {
     throw new BusinessRuleError('Monthly trays must be between 1 and 5,000.');
+  }
+
+  let cleanTrayCost: number | undefined;
+  let totalCost: number | undefined;
+  if (trayCost !== undefined && trayCost > 0) {
+    const rounded = roundMoney(trayCost);
+    if (!Number.isFinite(rounded) || rounded < 1 || rounded > 100000) {
+      throw new BusinessRuleError('Price per tray must be between ₱1 and ₱100,000.');
+    }
+    cleanTrayCost = rounded;
+    totalCost = roundMoney(cleanTrays * cleanTrayCost);
   }
 
   const current = loadLedgerSnapshot();
@@ -521,6 +604,13 @@ export function setMonthlyTrayProduction(
             ...e,
             quantity: eggsQty,
             traysCount: cleanTrays,
+            trayCost: cleanTrayCost ?? e.trayCost,
+            totalCost:
+              cleanTrayCost !== undefined
+                ? totalCost
+                : e.trayCost
+                ? roundMoney(cleanTrays * e.trayCost)
+                : undefined,
             note: cleanNote,
             createdAt: Date.now(),
           }
@@ -533,6 +623,8 @@ export function setMonthlyTrayProduction(
       dateKey: batchDate,
       quantity: eggsQty,
       traysCount: cleanTrays,
+      trayCost: cleanTrayCost,
+      totalCost,
       isMonthlyBatch: true,
       unitPrice: 0,
       totalAmount: 0,
@@ -550,6 +642,40 @@ export function setMonthlyTrayProduction(
     const dateCmp = b.dateKey.localeCompare(a.dateKey);
     if (dateCmp !== 0) return dateCmp;
     return b.createdAt - a.createdAt;
+  });
+
+  const nextState = recomputeBusinessState(
+    nextEntries,
+    current.manualPayables,
+    current.businessState.unitPrice,
+    current.businessState.lowStockThreshold
+  );
+
+  return saveLedgerSnapshot({
+    businessState: nextState,
+    entries: nextEntries,
+    manualPayables: current.manualPayables,
+    preOrders: current.preOrders,
+  });
+}
+
+export function updateProductionTrayCost(
+  entryId: string,
+  trayCost: number
+): LedgerSnapshot {
+  const cleanCost = roundMoney(trayCost);
+  if (!Number.isFinite(cleanCost) || cleanCost < 1 || cleanCost > 100000) {
+    throw new BusinessRuleError('Price per tray must be between ₱1 and ₱100,000.');
+  }
+
+  const current = loadLedgerSnapshot();
+  const nextEntries = current.entries.map((e) => {
+    if (e.id !== entryId || e.type !== 'production') return e;
+    return {
+      ...e,
+      trayCost: cleanCost,
+      totalCost: roundMoney((e.quantity / EGGS_PER_TRAY) * cleanCost),
+    };
   });
 
   const nextState = recomputeBusinessState(
@@ -870,17 +996,35 @@ export function seedSampleLedger(): LedgerSnapshot {
     {
       id: createId(),
       type: 'production',
-      dateKey: `${today.slice(0, 7)}-01`,
-      quantity: 300,
-      traysCount: 10,
-      isMonthlyBatch: true,
+      dateKey: today,
+      quantity: 150,
+      traysCount: 5,
+      trayCost: 240,
+      totalCost: 1200,
       unitPrice: 0,
       totalAmount: 0,
       paidAmount: 0,
       paymentMethod: 'N/A',
       customerName: '',
       reason: 'None',
-      note: 'Monthly production · 10 trays',
+      note: 'Medium tray batch · ₱240/tray',
+      createdAt: now - 2500,
+    },
+    {
+      id: createId(),
+      type: 'production',
+      dateKey: twoDaysAgo,
+      quantity: 150,
+      traysCount: 5,
+      trayCost: 255,
+      totalCost: 1275,
+      unitPrice: 0,
+      totalAmount: 0,
+      paidAmount: 0,
+      paymentMethod: 'N/A',
+      customerName: '',
+      reason: 'None',
+      note: 'Large tray batch · ₱255/tray',
       createdAt: now - 3000,
     },
     {

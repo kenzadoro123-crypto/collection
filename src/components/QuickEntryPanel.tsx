@@ -29,7 +29,12 @@ interface QuickEntryPanelProps {
   selectedDateFilter?: string;
   selectedMonth?: string;
   onRecordEntry: (input: RecordEntryInput) => void;
-  onSetMonthlyTrays: (monthKey: string, trays: number, note?: string) => void;
+  onSetMonthlyTrays: (
+    monthKey: string,
+    trays: number,
+    note?: string,
+    trayCost?: number
+  ) => void;
   onShowQr: (amountDue?: number, customerName?: string) => void;
 }
 
@@ -81,10 +86,11 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
 }) => {
   const [mode, setMode] = useState<EntryType>(initialMode);
   const [quantityStr, setQuantityStr] = useState<string>(
-    initialMode === 'production' ? '2' : initialMode === 'wastage' ? '1' : '2'
+    initialMode === 'production' ? '1' : initialMode === 'wastage' ? '1' : '2'
   );
-  const [productionScope, setProductionScope] = useState<'monthly' | 'daily'>('monthly');
+  const [productionScope, setProductionScope] = useState<'monthly' | 'daily'>('daily');
   const [productionUnit, setProductionUnit] = useState<'trays' | 'pieces'>('trays');
+  const [trayCostStr, setTrayCostStr] = useState<string>('');
   const [monthKey, setMonthKey] = useState<string>(
     selectedMonth && selectedMonth !== 'all' ? selectedMonth : getCurrentMonthKey()
   );
@@ -101,7 +107,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   useEffect(() => {
     setMode(initialMode);
     setQuantityStr(
-      initialMode === 'production' ? '10' : initialMode === 'wastage' ? '1' : '2'
+      initialMode === 'production' ? '1' : initialMode === 'wastage' ? '1' : '2'
     );
     setErrorMsg('');
   }, [initialMode]);
@@ -127,6 +133,18 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       : rawNum;
 
   const parsedQty = mode === 'production' ? productionEggQty : rawNum;
+  const parsedTrayCost = Math.max(0, Math.round((Number(trayCostStr) || 0) * 100) / 100);
+  const traySellingValue = Math.round(unitPrice * EGGS_PER_TRAY * 100) / 100;
+  const profitPerTray =
+    parsedTrayCost > 0 ? Math.round((traySellingValue - parsedTrayCost) * 100) / 100 : 0;
+  const batchTrays = productionEggQty / EGGS_PER_TRAY;
+  const totalBatchCost =
+    parsedTrayCost > 0 ? Math.round(batchTrays * parsedTrayCost * 100) / 100 : 0;
+  const totalBatchProfit =
+    parsedTrayCost > 0
+      ? Math.round((productionEggQty * unitPrice - totalBatchCost) * 100) / 100
+      : 0;
+
   const saleTotal = Math.round(rawNum * unitPrice * 100) / 100;
   const upfrontPaid =
     paymentMethod === 'Credit'
@@ -146,7 +164,7 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
     setErrorMsg('');
     setSuccessMsg('');
     if (nextMode === 'production') {
-      setQuantityStr(productionScope === 'monthly' ? '10' : '2');
+      setQuantityStr(productionScope === 'monthly' ? '10' : '1');
     } else if (nextMode === 'sale') {
       setQuantityStr('2');
     } else {
@@ -170,10 +188,19 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
 
     try {
       if (mode === 'production' && productionScope === 'monthly') {
-        onSetMonthlyTrays(monthKey, rawNum, note);
-        const msg = `Saved ${formatNumber(rawNum)} tray${rawNum === 1 ? '' : 's'} (${formatNumber(rawNum * EGGS_PER_TRAY)} pcs) for ${formatMonthLabel(monthKey)}`;
+        onSetMonthlyTrays(
+          monthKey,
+          rawNum,
+          note,
+          parsedTrayCost > 0 ? parsedTrayCost : undefined
+        );
+        const msg =
+          parsedTrayCost > 0
+            ? `Saved ${formatNumber(rawNum)} trays (${formatNumber(rawNum * EGGS_PER_TRAY)} pcs) at ${formatPHP(parsedTrayCost)}/tray (${formatPHP(profitPerTray)} profit/tray)`
+            : `Saved ${formatNumber(rawNum)} tray${rawNum === 1 ? '' : 's'} (${formatNumber(rawNum * EGGS_PER_TRAY)} pcs) for ${formatMonthLabel(monthKey)}`;
         setSuccessMsg(msg);
         setNote('');
+        setTrayCostStr('');
         setTimeout(() => setSuccessMsg(''), 3500);
         return;
       }
@@ -184,6 +211,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         quantity: parsedQty,
         traysCount:
           mode === 'production' && productionUnit === 'trays' ? rawNum : undefined,
+        trayCost:
+          mode === 'production' && parsedTrayCost > 0 ? parsedTrayCost : undefined,
         unitPrice: mode === 'sale' ? unitPrice : 0,
         paidAmount: mode === 'sale' ? upfrontPaid : 0,
         paymentMethod: mode === 'sale' ? paymentMethod : 'N/A',
@@ -198,7 +227,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             ? `Recorded ${formatPHP(payableCreated)} payable for ${customerName.trim()} (${rawNum} pcs)`
             : `Recorded sale of ${rawNum} pc${rawNum === 1 ? '' : 's'} (${formatPHP(saleTotal)})`
           : mode === 'production'
-          ? `Added ${formatNumber(parsedQty)} boiled eggs on ${dateKey}`
+          ? parsedTrayCost > 0
+            ? `Added ${formatNumber(parsedQty)} eggs at ${formatPHP(parsedTrayCost)}/tray · ${formatPHP(profitPerTray)} profit/tray`
+            : `Added ${formatNumber(parsedQty)} boiled eggs on ${dateKey}`
           : `Logged ${rawNum} wastage egg${rawNum === 1 ? '' : 's'} (${reason})`;
 
       setSuccessMsg(confirmation);
@@ -206,6 +237,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       if (mode === 'sale') {
         setCustomerName('');
         setUpfrontPaidStr('0');
+      } else if (mode === 'production') {
+        setTrayCostStr('');
       }
       setTimeout(() => setSuccessMsg(''), 3500);
     } catch (err) {
@@ -297,9 +330,23 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
       )}
 
       <form onSubmit={handleSubmit} className="space-y-4">
-        {/* Production Scope Toggle: Monthly Trays vs Daily Batch */}
+        {/* Production Scope Toggle: Tray Batch (With Price) vs Monthly Trays Total */}
         {mode === 'production' && (
           <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => {
+                setProductionScope('daily');
+                if (quantityStr === '10') setQuantityStr('1');
+              }}
+              className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                productionScope === 'daily'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Tray Batch (With Price)
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -313,17 +360,6 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
               }`}
             >
               Monthly Trays Total
-            </button>
-            <button
-              type="button"
-              onClick={() => setProductionScope('daily')}
-              className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                productionScope === 'daily'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Daily Batch
             </button>
           </div>
         )}
@@ -464,6 +500,67 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
             </div>
           )}
         </div>
+
+        {/* Price per Tray input & live Profit per Tray preview */}
+        {mode === 'production' && (
+          <div className="space-y-3">
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="entry-tray-cost" className="block text-xs font-medium text-slate-700">
+                  Cost Price per Tray (₱ / 30 eggs)
+                </label>
+                <span className="text-[11px] text-slate-500">
+                  Sells for {formatPHP(traySellingValue)} / tray
+                </span>
+              </div>
+              <input
+                id="entry-tray-cost"
+                type="number"
+                min={0}
+                max={100000}
+                step="0.5"
+                placeholder="e.g., 240 (leave blank if unknown)"
+                value={trayCostStr}
+                onChange={(e) => {
+                  setTrayCostStr(e.target.value);
+                  setErrorMsg('');
+                }}
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600"
+              />
+            </div>
+
+            {parsedTrayCost > 0 && rawNum > 0 && (
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-3 gap-2 text-xs">
+                <div>
+                  <span className="block text-[11px] text-slate-500">Total Tray Cost</span>
+                  <span className="font-mono font-semibold text-slate-900">
+                    {formatPHP(totalBatchCost)}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[11px] text-slate-500">Profit / Tray</span>
+                  <span
+                    className={`font-mono font-bold ${
+                      profitPerTray >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {formatPHP(profitPerTray)}
+                  </span>
+                </div>
+                <div className="text-right">
+                  <span className="block text-[11px] text-slate-500">Batch Profit</span>
+                  <span
+                    className={`font-mono font-bold ${
+                      totalBatchProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {formatPHP(totalBatchProfit)}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Sale Customer Name & Payment Method */}
         {mode === 'sale' && (
