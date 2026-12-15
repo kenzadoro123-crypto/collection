@@ -55,7 +55,10 @@ export default function App() {
 
   const { businessState, entries, manualPayables } = snapshot;
 
-  const dailySummaries = useMemo(() => buildDailySummaries(entries), [entries]);
+  const dailySummaries = useMemo(
+    () => buildDailySummaries(entries, manualPayables),
+    [entries, manualPayables]
+  );
   const monthlySummaries = useMemo(
     () => buildMonthlySummaries(dailySummaries),
     [dailySummaries]
@@ -98,11 +101,12 @@ export default function App() {
 
   function handleAddManualPayable(
     customerName: string,
+    quantity: number,
     totalAmount: number,
     dateKey: string,
     note?: string
   ) {
-    setSnapshot(addManualPayable(customerName, totalAmount, dateKey, note));
+    setSnapshot(addManualPayable(customerName, quantity, totalAmount, dateKey, note));
   }
 
   function handleRecordPayment(
@@ -110,7 +114,12 @@ export default function App() {
     id: string,
     paymentAmount: number
   ) {
-    setSnapshot(recordPayablePayment(source, id, paymentAmount));
+    const result = recordPayablePayment(source, id, paymentAmount);
+    setSnapshot(result.snapshot);
+    return {
+      newlySettledQty: result.newlySettledQty,
+      customerName: result.customerName,
+    };
   }
 
   function handleDeleteManualPayable(id: string) {
@@ -226,6 +235,7 @@ export default function App() {
     unitPrice,
     lowStockThreshold,
     currentStock,
+    pendingPayableQty,
     totalProduced,
     totalPayables,
   } = businessState;
@@ -493,7 +503,7 @@ export default function App() {
             <p className="text-xs mt-2">
               <span className="font-mono text-slate-600">{formatNumber(openPayablesCount)}</span>{' '}
               <span className="text-slate-600">
-                open account{openPayablesCount === 1 ? '' : 's'}
+                open ({formatNumber(pendingPayableQty)} pcs)
               </span>
               <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
               <span className="text-amber-700 font-medium">Manage</span>
@@ -508,11 +518,20 @@ export default function App() {
               {periodTrays} trays
             </p>
             <p className="text-xs text-slate-600 mt-2">
-              <span className="font-mono">{formatNumber(periodStats.produced)}</span> pcs boiled
-              <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
-              <span className="font-mono">
-                {totalProduced > 0 ? `${formatNumber(displayStock)} left` : formatTrayBreakdown(displayStock)}
-              </span>
+              <span className="font-mono">{formatNumber(displayStock)}</span> pcs in stock
+              {pendingPayableQty > 0 ? (
+                <>
+                  <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
+                  <span className="font-mono text-amber-700">
+                    {formatNumber(pendingPayableQty)} pending paid
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
+                  <span>{formatTrayBreakdown(displayStock)}</span>
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -648,6 +667,8 @@ export default function App() {
             entries={entries}
             manualPayables={manualPayables}
             unitPrice={unitPrice}
+            currentStock={currentStock}
+            pendingPayableQty={pendingPayableQty}
             onAddManualPayable={handleAddManualPayable}
             onRecordPayment={handleRecordPayment}
             onDeleteManualPayable={handleDeleteManualPayable}

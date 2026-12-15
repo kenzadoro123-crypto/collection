@@ -6,6 +6,7 @@ export interface BusinessState {
   unitPrice: number;
   lowStockThreshold: number;
   currentStock: number;
+  pendingPayableQty: number;
   totalProduced: number;
   totalSold: number;
   totalWastage: number;
@@ -59,6 +60,7 @@ export interface ManualPayable {
   id: string;
   customerName: string;
   dateKey: string;
+  quantity: number; // eggs purchased on payable; deducted from inventory when marked paid
   totalAmount: number;
   paidAmount: number;
   note: string;

@@ -137,6 +137,8 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
   const stockAfter =
     mode === 'production'
       ? currentStock + productionEggQty
+      : mode === 'sale' && paymentMethod === 'Credit' && payableCreated > 0
+      ? currentStock
       : currentStock - rawNum;
   const displayStock = Math.max(0, currentStock);
 
@@ -628,7 +630,9 @@ export const QuickEntryPanel: React.FC<QuickEntryPanelProps> = ({
         <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
           <span className="text-slate-600">
             {mode === 'sale'
-              ? `${formatNumber(rawNum)} × ${formatPHP(unitPrice)}`
+              ? paymentMethod === 'Credit' && payableCreated > 0
+                ? `${formatNumber(rawNum)} pcs · deducts stock when marked paid`
+                : `${formatNumber(rawNum)} × ${formatPHP(unitPrice)}`
               : mode === 'production'
               ? productionScope === 'monthly'
                 ? `Sets ${formatMonthLabel(monthKey)} tray batch`

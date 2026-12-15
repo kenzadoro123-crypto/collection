@@ -207,9 +207,22 @@ export const LedgerTable: React.FC<LedgerTableProps> = ({
                     <td className="py-2.5 px-4 text-slate-700 max-w-xs truncate">
                       {detailParts.join(' · ')}
                     </td>
-                    <td className="py-2.5 px-4 text-right font-mono font-medium text-slate-900 whitespace-nowrap">
-                      {qtyPrefix}
-                      {formatNumber(entry.quantity)} pcs
+                    <td className="py-2.5 px-4 text-right font-mono font-medium whitespace-nowrap">
+                      {entry.type === 'sale' && balanceDue > 0 ? (
+                        <div>
+                          <span className="text-amber-700">
+                            {formatNumber(entry.quantity)} pcs
+                          </span>
+                          <span className="block text-[10px] font-sans text-slate-500">
+                            Pending paid
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-slate-900">
+                          {qtyPrefix}
+                          {formatNumber(entry.quantity)} pcs
+                        </span>
+                      )}
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono font-semibold whitespace-nowrap">
                       {entry.type === 'sale' ? (
