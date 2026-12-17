@@ -19,6 +19,8 @@ export interface BusinessState {
   avgCostPerTray: number;
   avgProfitPerTray: number;
   netProfit: number;
+  totalCapitalRemitted: number;
+  remainingCapitalToRemit: number;
   updatedAt: number;
 }
 
@@ -91,11 +93,24 @@ export interface PreOrder {
   createdAt: number;
 }
 
+export type CapitalChannel = 'Cash' | 'MariBank QR' | 'GCash' | 'Maya';
+
+export interface CapitalRemittance {
+  id: string;
+  dateKey: string; // YYYY-MM-DD
+  amount: number;
+  channel: CapitalChannel;
+  recipient: string;
+  note: string;
+  createdAt: number;
+}
+
 export interface LedgerSnapshot {
   businessState: BusinessState;
   entries: LedgerEntry[];
   manualPayables: ManualPayable[];
   preOrders: PreOrder[];
+  capitalRemittances: CapitalRemittance[];
 }
 
 export const DEFAULT_UNIT_PRICE = 15;

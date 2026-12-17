@@ -1,5 +1,7 @@
 import {
   BusinessState,
+  CapitalChannel,
+  CapitalRemittance,
   DailySummary,
   DEFAULT_LOW_STOCK_THRESHOLD,
   DEFAULT_UNIT_PRICE,
@@ -166,9 +168,31 @@ function normalizePreOrder(raw: Partial<PreOrder>): PreOrder {
   };
 }
 
+function normalizeCapitalRemittance(
+  raw: Partial<CapitalRemittance>
+): CapitalRemittance {
+  const validChannels: CapitalChannel[] = ['Cash', 'MariBank QR', 'GCash', 'Maya'];
+  const channel: CapitalChannel = validChannels.includes(raw.channel as CapitalChannel)
+    ? (raw.channel as CapitalChannel)
+    : 'Cash';
+  return {
+    id: raw.id || createId(),
+    dateKey: typeof raw.dateKey === 'string' ? raw.dateKey : getLocalDateKey(),
+    amount:
+      typeof raw.amount === 'number' && Number.isFinite(raw.amount) && raw.amount > 0
+        ? roundMoney(raw.amount)
+        : 0,
+    channel,
+    recipient: typeof raw.recipient === 'string' ? raw.recipient : '',
+    note: typeof raw.note === 'string' ? raw.note : '',
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
+  };
+}
+
 function recomputeBusinessState(
   entries: LedgerEntry[],
   manualPayables: ManualPayable[],
+  capitalRemittances: CapitalRemittance[],
   unitPrice: number,
   lowStockThreshold: number
 ): BusinessState {
@@ -235,6 +259,14 @@ function recomputeBusinessState(
       : 0;
   const netProfit =
     costedTraysCount > 0 ? roundMoney(totalRevenue - estimatedCostOfSold) : 0;
+  const totalCapitalRemitted = capitalRemittances.reduce(
+    (sum, r) => roundMoney(sum + r.amount),
+    0
+  );
+  const remainingCapitalToRemit = Math.max(
+    0,
+    roundMoney(totalProductionCost - totalCapitalRemitted)
+  );
 
   return {
     unitPrice,
@@ -252,6 +284,8 @@ function recomputeBusinessState(
     avgCostPerTray,
     avgProfitPerTray,
     netProfit,
+    totalCapitalRemitted,
+    remainingCapitalToRemit,
     updatedAt: Date.now(),
   };
 }
@@ -274,11 +308,14 @@ function defaultSnapshot(): LedgerSnapshot {
       avgCostPerTray: 0,
       avgProfitPerTray: 0,
       netProfit: 0,
+      totalCapitalRemitted: 0,
+      remainingCapitalToRemit: 0,
       updatedAt: Date.now(),
     },
     entries: [],
     manualPayables: [],
     preOrders: [],
+    capitalRemittances: [],
   };
 }
 
@@ -293,6 +330,12 @@ export function loadLedgerSnapshot(): LedgerSnapshot {
     const manualPayables = rawPayables.map((p) => normalizeManualPayable(p));
     const rawPreOrders = Array.isArray(parsed.preOrders) ? parsed.preOrders : [];
     const preOrders = rawPreOrders.map((po) => normalizePreOrder(po));
+    const rawRemittances = Array.isArray(parsed.capitalRemittances)
+      ? parsed.capitalRemittances
+      : [];
+    const capitalRemittances = rawRemittances
+      .map((r) => normalizeCapitalRemittance(r))
+      .filter((r) => r.amount > 0);
     const unitPrice =
       typeof parsed.businessState?.unitPrice === 'number' &&
       parsed.businessState.unitPrice >= 1
@@ -322,16 +365,24 @@ export function loadLedgerSnapshot(): LedgerSnapshot {
       return b.createdAt - a.createdAt;
     });
 
+    capitalRemittances.sort((a, b) => {
+      const dateCmp = b.dateKey.localeCompare(a.dateKey);
+      if (dateCmp !== 0) return dateCmp;
+      return b.createdAt - a.createdAt;
+    });
+
     return {
       businessState: recomputeBusinessState(
         entries,
         manualPayables,
+        capitalRemittances,
         unitPrice,
         lowStockThreshold
       ),
       entries,
       manualPayables,
       preOrders,
+      capitalRemittances,
     };
   } catch {
     return defaultSnapshot();
@@ -549,6 +600,7 @@ export function recordLedgerEntry(input: RecordEntryInput): LedgerSnapshot {
   const nextState = recomputeBusinessState(
     nextEntries,
     current.manualPayables,
+    current.capitalRemittances,
     current.businessState.unitPrice,
     current.businessState.lowStockThreshold
   );
@@ -558,6 +610,7 @@ export function recordLedgerEntry(input: RecordEntryInput): LedgerSnapshot {
     entries: nextEntries,
     manualPayables: current.manualPayables,
     preOrders: current.preOrders,
+    capitalRemittances: current.capitalRemittances,
   });
 }
 
@@ -647,6 +700,7 @@ export function setMonthlyTrayProduction(
   const nextState = recomputeBusinessState(
     nextEntries,
     current.manualPayables,
+    current.capitalRemittances,
     current.businessState.unitPrice,
     current.businessState.lowStockThreshold
   );
@@ -656,6 +710,7 @@ export function setMonthlyTrayProduction(
     entries: nextEntries,
     manualPayables: current.manualPayables,
     preOrders: current.preOrders,
+    capitalRemittances: current.capitalRemittances,
   });
 }
 
@@ -681,6 +736,7 @@ export function updateProductionTrayCost(
   const nextState = recomputeBusinessState(
     nextEntries,
     current.manualPayables,
+    current.capitalRemittances,
     current.businessState.unitPrice,
     current.businessState.lowStockThreshold
   );
@@ -690,6 +746,7 @@ export function updateProductionTrayCost(
     entries: nextEntries,
     manualPayables: current.manualPayables,
     preOrders: current.preOrders,
+    capitalRemittances: current.capitalRemittances,
   });
 }
 
@@ -737,6 +794,7 @@ export function addManualPayable(
   const nextState = recomputeBusinessState(
     current.entries,
     nextManualPayables,
+    current.capitalRemittances,
     current.businessState.unitPrice,
     current.businessState.lowStockThreshold
   );
@@ -746,6 +804,7 @@ export function addManualPayable(
     entries: current.entries,
     manualPayables: nextManualPayables,
     preOrders: current.preOrders,
+    capitalRemittances: current.capitalRemittances,
   });
 }
 
@@ -813,6 +872,7 @@ export function recordPayablePayment(
   const nextState = recomputeBusinessState(
     nextEntries,
     nextManualPayables,
+    current.capitalRemittances,
     current.businessState.unitPrice,
     current.businessState.lowStockThreshold
   );
@@ -822,6 +882,7 @@ export function recordPayablePayment(
     entries: nextEntries,
     manualPayables: nextManualPayables,
     preOrders: current.preOrders,
+    capitalRemittances: current.capitalRemittances,
   });
 
   return { snapshot, newlySettledQty, newlySettledAmount, customerName };
@@ -913,12 +974,82 @@ export function deletePreOrder(preOrderId: string): LedgerSnapshot {
   });
 }
 
+export function addCapitalRemittance(
+  amount: number,
+  dateKey: string,
+  channel: CapitalChannel,
+  recipient?: string,
+  note?: string
+): LedgerSnapshot {
+  const cleanAmount = roundMoney(amount);
+  if (!Number.isFinite(cleanAmount) || cleanAmount < 1 || cleanAmount > 10000000) {
+    throw new BusinessRuleError('Remittance amount must be between ₱1 and ₱10,000,000.');
+  }
+  if (!DATE_KEY_REGEX.test(dateKey)) {
+    throw new BusinessRuleError('Please select a valid remittance date.');
+  }
+
+  const current = loadLedgerSnapshot();
+  const nextRemittance: CapitalRemittance = {
+    id: createId(),
+    dateKey,
+    amount: cleanAmount,
+    channel,
+    recipient: sanitizeCustomerName(recipient),
+    note: sanitizeNote(note),
+    createdAt: Date.now(),
+  };
+
+  const nextRemittances = [nextRemittance, ...current.capitalRemittances].sort((a, b) => {
+    const dateCmp = b.dateKey.localeCompare(a.dateKey);
+    if (dateCmp !== 0) return dateCmp;
+    return b.createdAt - a.createdAt;
+  });
+
+  const nextState = recomputeBusinessState(
+    current.entries,
+    current.manualPayables,
+    nextRemittances,
+    current.businessState.unitPrice,
+    current.businessState.lowStockThreshold
+  );
+
+  return saveLedgerSnapshot({
+    businessState: nextState,
+    entries: current.entries,
+    manualPayables: current.manualPayables,
+    preOrders: current.preOrders,
+    capitalRemittances: nextRemittances,
+  });
+}
+
+export function deleteCapitalRemittance(remittanceId: string): LedgerSnapshot {
+  const current = loadLedgerSnapshot();
+  const nextRemittances = current.capitalRemittances.filter((r) => r.id !== remittanceId);
+  const nextState = recomputeBusinessState(
+    current.entries,
+    current.manualPayables,
+    nextRemittances,
+    current.businessState.unitPrice,
+    current.businessState.lowStockThreshold
+  );
+
+  return saveLedgerSnapshot({
+    businessState: nextState,
+    entries: current.entries,
+    manualPayables: current.manualPayables,
+    preOrders: current.preOrders,
+    capitalRemittances: nextRemittances,
+  });
+}
+
 export function deleteManualPayable(id: string): LedgerSnapshot {
   const current = loadLedgerSnapshot();
   const nextManualPayables = current.manualPayables.filter((p) => p.id !== id);
   const nextState = recomputeBusinessState(
     current.entries,
     nextManualPayables,
+    current.capitalRemittances,
     current.businessState.unitPrice,
     current.businessState.lowStockThreshold
   );
@@ -928,6 +1059,7 @@ export function deleteManualPayable(id: string): LedgerSnapshot {
     entries: current.entries,
     manualPayables: nextManualPayables,
     preOrders: current.preOrders,
+    capitalRemittances: current.capitalRemittances,
   });
 }
 
@@ -937,6 +1069,7 @@ export function deleteLedgerEntry(entryId: string): LedgerSnapshot {
   const nextState = recomputeBusinessState(
     nextEntries,
     current.manualPayables,
+    current.capitalRemittances,
     current.businessState.unitPrice,
     current.businessState.lowStockThreshold
   );
@@ -946,6 +1079,7 @@ export function deleteLedgerEntry(entryId: string): LedgerSnapshot {
     entries: nextEntries,
     manualPayables: current.manualPayables,
     preOrders: current.preOrders,
+    capitalRemittances: current.capitalRemittances,
   });
 }
 
@@ -973,6 +1107,7 @@ export function updateBusinessSettings(
   const nextState = recomputeBusinessState(
     current.entries,
     current.manualPayables,
+    current.capitalRemittances,
     cleanPrice,
     cleanThreshold
   );
@@ -982,6 +1117,7 @@ export function updateBusinessSettings(
     entries: current.entries,
     manualPayables: current.manualPayables,
     preOrders: current.preOrders,
+    capitalRemittances: current.capitalRemittances,
   });
 }
 
@@ -1098,10 +1234,23 @@ export function seedSampleLedger(): LedgerSnapshot {
     },
   ];
 
+  const capitalRemittances: CapitalRemittance[] = [
+    {
+      id: createId(),
+      dateKey: today,
+      amount: 1200,
+      channel: 'Cash',
+      recipient: 'Capital Fund',
+      note: 'Remitted capital for Medium tray batch (5 trays)',
+      createdAt: now,
+    },
+  ];
+
   const current = loadLedgerSnapshot();
   const nextState = recomputeBusinessState(
     entries,
     [],
+    capitalRemittances,
     current.businessState.unitPrice,
     current.businessState.lowStockThreshold
   );
@@ -1111,5 +1260,6 @@ export function seedSampleLedger(): LedgerSnapshot {
     entries,
     manualPayables: [],
     preOrders,
+    capitalRemittances,
   });
 }

@@ -7,12 +7,14 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { EGGS_PER_TRAY, LedgerSnapshot, PaymentMethod } from './types';
+import { CapitalChannel, EGGS_PER_TRAY, LedgerSnapshot, PaymentMethod } from './types';
 import {
+  addCapitalRemittance,
   addManualPayable,
   addPreOrder,
   buildDailySummaries,
   buildMonthlySummaries,
+  deleteCapitalRemittance,
   deleteLedgerEntry,
   deleteManualPayable,
   deletePreOrder,
@@ -44,6 +46,7 @@ import { DailySummaryTable } from './components/DailySummaryTable';
 import { CustomersPayablesView } from './components/CustomersPayablesView';
 import { PreOrdersSection } from './components/PreOrdersSection';
 import { TrayProfitPanel } from './components/TrayProfitPanel';
+import { CapitalRemittancePanel } from './components/CapitalRemittancePanel';
 import { PaymentQrModal } from './components/PaymentQrModal';
 import { SettingsModal } from './components/SettingsModal';
 
@@ -61,7 +64,7 @@ export default function App() {
     customerName?: string;
   }>({ open: false });
 
-  const { businessState, entries, manualPayables, preOrders } = snapshot;
+  const { businessState, entries, manualPayables, preOrders, capitalRemittances } = snapshot;
 
   const dailySummaries = useMemo(
     () => buildDailySummaries(entries, manualPayables),
@@ -167,6 +170,20 @@ export default function App() {
     setSnapshot(deletePreOrder(preOrderId));
   }
 
+  function handleAddCapitalRemittance(
+    amount: number,
+    dateKey: string,
+    channel: CapitalChannel,
+    recipient?: string,
+    note?: string
+  ) {
+    setSnapshot(addCapitalRemittance(amount, dateKey, channel, recipient, note));
+  }
+
+  function handleDeleteCapitalRemittance(id: string) {
+    setSnapshot(deleteCapitalRemittance(id));
+  }
+
   function handleUpdateSettings(unitPrice: number, lowStockThreshold: number) {
     setSnapshot(updateBusinessSettings(unitPrice, lowStockThreshold));
   }
@@ -232,10 +249,20 @@ export default function App() {
         wastage: acc.wastage + d.wastageQty,
         revenue: acc.revenue + d.revenue,
         collected: acc.collected + d.collected,
+        productionCost: acc.productionCost + d.productionCost,
         salesCount: acc.salesCount + d.salesCount,
         days: acc.days + 1,
       }),
-      { produced: 0, sold: 0, wastage: 0, revenue: 0, collected: 0, salesCount: 0, days: 0 }
+      {
+        produced: 0,
+        sold: 0,
+        wastage: 0,
+        revenue: 0,
+        collected: 0,
+        productionCost: 0,
+        salesCount: 0,
+        days: 0,
+      }
     );
   }, [dailySummaries, selectedMonth]);
 
@@ -289,15 +316,33 @@ export default function App() {
     pendingPayableQty,
     totalProduced,
     totalPayables,
+    totalRevenue,
+    totalProductionCost,
+    avgCostPerTray,
     avgProfitPerTray,
     costedTraysCount,
+    totalCapitalRemitted,
+    remainingCapitalToRemit,
   } = businessState;
+
+  const activeCapitalPeriodRevenue = selectedDate
+    ? focusDaySummary?.revenue ?? 0
+    : periodStats.revenue;
+  const activeCapitalPeriodSoldQty = selectedDate
+    ? focusDaySummary?.soldQty ?? 0
+    : periodStats.sold;
+  const activeCapitalPeriodCost = selectedDate
+    ? focusDaySummary?.productionCost ?? 0
+    : periodStats.productionCost;
 
   const periodTrays = (periodStats.produced / EGGS_PER_TRAY).toFixed(
     periodStats.produced % EGGS_PER_TRAY === 0 ? 0 : 1
   );
   const isEmptyLedger =
-    entries.length === 0 && manualPayables.length === 0 && preOrders.length === 0;
+    entries.length === 0 &&
+    manualPayables.length === 0 &&
+    preOrders.length === 0 &&
+    capitalRemittances.length === 0;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
@@ -338,7 +383,7 @@ export default function App() {
               [
                 { id: 'overview', label: 'Overview' },
                 { id: 'preorders', label: 'Pre-Orders' },
-                { id: 'production', label: 'Production' },
+                { id: 'production', label: 'Trays & Capital' },
                 { id: 'payables', label: 'Payables' },
                 { id: 'ledger', label: 'Dates & Months' },
               ] as const
@@ -382,7 +427,7 @@ export default function App() {
               { id: 'overview', label: 'Overview' },
               { id: 'sales', label: 'Sales' },
               { id: 'preorders', label: 'Pre-Order' },
-              { id: 'production', label: 'Trays' },
+              { id: 'production', label: 'Capital' },
               { id: 'payables', label: 'Payables' },
               { id: 'ledger', label: 'Months' },
             ] as const
@@ -413,7 +458,7 @@ export default function App() {
                 : activeTab === 'preorders'
                 ? 'Next-Day Pre-Orders'
                 : activeTab === 'production'
-                ? 'Monthly Tray Production'
+                ? 'Trays, Capital & Profit'
                 : activeTab === 'payables'
                 ? 'Customers & Payables'
                 : 'Dates & Monthly Breakdown'}
@@ -651,6 +696,25 @@ export default function App() {
               </div>
             </div>
 
+            <CapitalRemittancePanel
+              compact
+              remittances={capitalRemittances}
+              periodRevenue={activeCapitalPeriodRevenue}
+              periodSoldQty={activeCapitalPeriodSoldQty}
+              periodProductionCost={activeCapitalPeriodCost}
+              allTimeRevenue={totalRevenue}
+              allTimeTotalRemitted={totalCapitalRemitted}
+              allTimeProductionCost={totalProductionCost}
+              remainingCapitalToRemit={remainingCapitalToRemit}
+              avgCostPerTray={avgCostPerTray}
+              costedTraysCount={costedTraysCount}
+              selectedMonth={selectedMonth}
+              selectedDate={selectedDate}
+              onAddRemittance={handleAddCapitalRemittance}
+              onDeleteRemittance={handleDeleteCapitalRemittance}
+              onOpenFullView={() => setActiveTab('production')}
+            />
+
             <TrayProfitPanel
               compact
               entries={entries}
@@ -726,38 +790,57 @@ export default function App() {
         )}
 
         {activeTab === 'production' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-5">
-              <QuickEntryPanel
-                unitPrice={unitPrice}
-                currentStock={currentStock}
-                totalProduced={totalProduced}
-                knownCustomers={knownCustomers}
-                initialMode="production"
-                lockedMode
-                selectedDateFilter={selectedDate}
-                selectedMonth={selectedMonth}
-                onRecordEntry={handleRecordEntry}
-                onSetMonthlyTrays={handleSetMonthlyTrays}
-                onShowQr={openQrModal}
-              />
-            </div>
-            <div className="lg:col-span-7 space-y-6">
-              <TrayProfitPanel
-                entries={entries}
-                unitPrice={unitPrice}
-                selectedMonth={selectedMonth}
-                selectedDate={selectedDate}
-                onUpdateTrayCost={handleUpdateTrayCost}
-              />
-              <LedgerTable
-                entries={entries}
-                fixedFilter="production"
-                selectedMonth={selectedMonth}
-                selectedDate={selectedDate}
-                onChangeDateFilter={setSelectedDate}
-                onDeleteEntry={handleDeleteEntry}
-              />
+          <div className="space-y-6">
+            <CapitalRemittancePanel
+              remittances={capitalRemittances}
+              periodRevenue={activeCapitalPeriodRevenue}
+              periodSoldQty={activeCapitalPeriodSoldQty}
+              periodProductionCost={activeCapitalPeriodCost}
+              allTimeRevenue={totalRevenue}
+              allTimeTotalRemitted={totalCapitalRemitted}
+              allTimeProductionCost={totalProductionCost}
+              remainingCapitalToRemit={remainingCapitalToRemit}
+              avgCostPerTray={avgCostPerTray}
+              costedTraysCount={costedTraysCount}
+              selectedMonth={selectedMonth}
+              selectedDate={selectedDate}
+              onAddRemittance={handleAddCapitalRemittance}
+              onDeleteRemittance={handleDeleteCapitalRemittance}
+            />
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-5">
+                <QuickEntryPanel
+                  unitPrice={unitPrice}
+                  currentStock={currentStock}
+                  totalProduced={totalProduced}
+                  knownCustomers={knownCustomers}
+                  initialMode="production"
+                  lockedMode
+                  selectedDateFilter={selectedDate}
+                  selectedMonth={selectedMonth}
+                  onRecordEntry={handleRecordEntry}
+                  onSetMonthlyTrays={handleSetMonthlyTrays}
+                  onShowQr={openQrModal}
+                />
+              </div>
+              <div className="lg:col-span-7 space-y-6">
+                <TrayProfitPanel
+                  entries={entries}
+                  unitPrice={unitPrice}
+                  selectedMonth={selectedMonth}
+                  selectedDate={selectedDate}
+                  onUpdateTrayCost={handleUpdateTrayCost}
+                />
+                <LedgerTable
+                  entries={entries}
+                  fixedFilter="production"
+                  selectedMonth={selectedMonth}
+                  selectedDate={selectedDate}
+                  onChangeDateFilter={setSelectedDate}
+                  onDeleteEntry={handleDeleteEntry}
+                />
+              </div>
             </div>
           </div>
         )}
